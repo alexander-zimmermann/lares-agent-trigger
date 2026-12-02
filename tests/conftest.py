@@ -46,8 +46,7 @@ from opentelemetry.sdk.trace.sampling import (
 from opentelemetry.trace import Link, SpanKind
 from opentelemetry.util.types import Attributes
 from testcontainers.core.container import DockerContainer
-from testcontainers.core.waiting_utils import wait_for_logs
-from testcontainers.postgres import PostgresContainer
+from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 
 from lares_agent_trigger.alerts import Alertmanager
 from lares_agent_trigger.api import TriggerApi
@@ -122,9 +121,21 @@ def sampling_ratio() -> Iterator[Callable[[float], None]]:
     _sampler.ratio = 1.0
 
 
-# The ledger lives in the TimescaleDB instance; the two tables themselves are
-# plain, so the image matters only for fidelity with bootstrap.sql.
-TIMESCALEDB_IMAGE = "timescale/timescaledb:latest-pg17"
+# The ledger lives in timescaledb-db, so the tests run the image lares deploys there
+TIMESCALEDB_IMAGE = "ghcr.io/alexander-zimmermann/cnpg-postgres-timescaledb:18.7-ts2.26-tk"
+# The CNPG image has no entrypoint, so the container sets up role test and database homelab
+POSTGRES_START = " && ".join(
+    [
+        # UTF8 with locale C, as CNPG creates homelab
+        "initdb -D /tmp/pg -U test --pwfile=<(echo test) --encoding=UTF8 --locale=C"
+        " --auth-local=trust --auth-host=scram-sha-256 >/dev/null",
+        "echo 'host all all all scram-sha-256' >> /tmp/pg/pg_hba.conf",
+        "pg_ctl -D /tmp/pg -l /tmp/setup.log -w start >/dev/null",
+        "createdb -U test homelab",
+        "pg_ctl -D /tmp/pg -w stop >/dev/null",
+        "exec postgres -D /tmp/pg -c listen_addresses='*' -c shared_preload_libraries=timescaledb",
+    ]
+)
 NATS_IMAGE = "nats:2.10-alpine"
 
 HERMES_URL = "http://hermes.test:8642"
@@ -357,9 +368,12 @@ CREATE TABLE episodes (
 
 
 @pytest.fixture(scope="session")
-def postgres() -> Iterator[PostgresContainer]:
-    container = PostgresContainer(
-        TIMESCALEDB_IMAGE, username="test", password="test", dbname="homelab"
+def postgres() -> Iterator[DockerContainer]:
+    container = (
+        DockerContainer(TIMESCALEDB_IMAGE)
+        .with_command(["bash", "-c", POSTGRES_START])
+        .with_exposed_ports(5432)
+        .waiting_for(LogMessageWaitStrategy("database system is ready to accept connections"))
     )
     container.start()
     try:
@@ -370,7 +384,7 @@ def postgres() -> Iterator[PostgresContainer]:
         container.stop()
 
 
-def _dsn(container: PostgresContainer) -> str:
+def _dsn(container: DockerContainer) -> str:
     host = container.get_container_host_ip()
     port = container.get_exposed_port(5432)
     return f"postgresql://test:test@{host}:{port}/homelab"
@@ -378,10 +392,14 @@ def _dsn(container: PostgresContainer) -> str:
 
 @pytest.fixture(scope="session")
 def nats_url() -> Iterator[str]:
-    container = DockerContainer(NATS_IMAGE).with_command("-js").with_exposed_ports(4222)
+    container = (
+        DockerContainer(NATS_IMAGE)
+        .with_command("-js")
+        .with_exposed_ports(4222)
+        .waiting_for(LogMessageWaitStrategy("Server is ready"))
+    )
     container.start()
     try:
-        wait_for_logs(container, "Server is ready")
         host = container.get_container_host_ip()
         yield f"nats://{host}:{container.get_exposed_port(4222)}"
     finally:
@@ -389,7 +407,7 @@ def nats_url() -> Iterator[str]:
 
 
 @pytest.fixture
-def rows(postgres: PostgresContainer) -> Iterator[Callable[[], list[dict[str, Any]]]]:
+def rows(postgres: DockerContainer) -> Iterator[Callable[[], list[dict[str, Any]]]]:
     """Read the ledger, newest first, and leave it empty for the next test."""
     with psycopg.connect(_dsn(postgres), autocommit=True, row_factory=psycopg.rows.dict_row) as c:
         c.execute("TRUNCATE agent_runs")
@@ -401,7 +419,7 @@ def rows(postgres: PostgresContainer) -> Iterator[Callable[[], list[dict[str, An
 
 
 @pytest.fixture
-def memory(postgres: PostgresContainer) -> Iterator[Callable[[], dict[str, str]]]:
+def memory(postgres: DockerContainer) -> Iterator[Callable[[], dict[str, str]]]:
     """Read the use-case memory, text by use case, and leave it empty for the next test."""
     with psycopg.connect(_dsn(postgres), autocommit=True, row_factory=psycopg.rows.dict_row) as c:
         c.execute("TRUNCATE agent_memory")
@@ -413,7 +431,7 @@ def memory(postgres: PostgresContainer) -> Iterator[Callable[[], dict[str, str]]
 
 
 @pytest.fixture
-def episode(postgres: PostgresContainer) -> Iterator[int]:
+def episode(postgres: DockerContainer) -> Iterator[int]:
     """One episode in the engine's table, as the washing machine left it; its id."""
     with psycopg.connect(_dsn(postgres), autocommit=True) as conn:
         conn.execute("TRUNCATE episodes")
@@ -425,7 +443,7 @@ def episode(postgres: PostgresContainer) -> Iterator[int]:
 
 
 @pytest.fixture
-def execute(postgres: PostgresContainer) -> Iterator[Callable[..., None]]:
+def execute(postgres: DockerContainer) -> Iterator[Callable[..., None]]:
     """Write to the ledger directly, for the state a crashed pod leaves behind."""
     with psycopg.connect(_dsn(postgres), autocommit=True) as conn:
 
@@ -533,7 +551,7 @@ def discord(respx_mock: respx.MockRouter) -> Any:
 
 @pytest.fixture
 def settings(
-    postgres: PostgresContainer,
+    postgres: DockerContainer,
     nats_url: str,
     relay_server: tuple[Relay, int],
     app_key: rsa.RSAPrivateKey,
