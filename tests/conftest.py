@@ -136,7 +136,7 @@ POSTGRES_START = " && ".join(
         "exec postgres -D /tmp/pg -c listen_addresses='*' -c shared_preload_libraries=timescaledb",
     ]
 )
-NATS_IMAGE = "nats:2.10-alpine"
+NATS_IMAGE = "nats:2.15-alpine"
 
 HERMES_URL = "http://hermes.test:8642"
 ALERTMANAGER_URL = "http://alertmanager.test:9093"
