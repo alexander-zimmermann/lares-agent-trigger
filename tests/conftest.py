@@ -122,7 +122,7 @@ def sampling_ratio() -> Iterator[Callable[[float], None]]:
 
 
 # The ledger lives in timescaledb-db, so the tests run the image lares deploys there
-TIMESCALEDB_IMAGE = "ghcr.io/alexander-zimmermann/cnpg-postgres-timescaledb:18.7-ts2.26-tk"
+TIMESCALEDB_IMAGE = "ghcr.io/alexander-zimmermann/cnpg-postgres-timescaledb:18.7-ts2.32-tk"
 # The CNPG image has no entrypoint, so the container sets up role test and database homelab
 POSTGRES_START = " && ".join(
     [
