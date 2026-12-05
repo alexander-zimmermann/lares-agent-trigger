@@ -26,9 +26,13 @@ This module keeps the rules the rendering follows:
   shares its namespace;
 - a route's keys are variables the gateway expands at start, a credential a
   file it watches, and a server outside the cluster is told nobody;
-- once the declaration names the policy gateway, every tool server's route asks
-  it before a tool call and refuses the call it gets no answer for; a
-  declaration that names none renders as it did before there was one.
+- once the declaration names the policy gateway, every tool server's and every
+  connector's route asks it before a tool call and refuses the call it gets no
+  answer for; a declaration that names none renders as it did before there
+  was one;
+- the policy gateway is told a call's kind: on a tool server's route the
+  server's `access`, on a connector's the kind the connector declares for the
+  called tool, and for a tool it does not declare none a rule could allow.
 """
 
 from __future__ import annotations
@@ -132,6 +136,9 @@ _POLICY_BODY_BYTES = 1024 * 1024
 # The one header of the call the policy gateway is sent: it parses a JSON body only when told
 # it is one. The caller's key or token stays at the gateway.
 _POLICY_HEADERS = ("content-type",)
+# The kind of a tool a connector does not declare: no word of a tool server's `access`, so no
+# rule allows it.
+_UNDECLARED = "undeclared"
 
 # Every profile serves its API under this key; the default profile chats under the bot token.
 _API_SERVER_KEY = "API_SERVER_KEY"
@@ -817,7 +824,7 @@ def _gateway_config(
         "gateways": {"default": {"port": urlsplit(gateway.url).port or 80}},
         "routes": [
             *(_route_config(route, declared.policy_gateway) for route in routes),
-            *(_connector_config(route) for route in connectors),
+            *(_connector_config(route, declared.policy_gateway) for route in connectors),
             *([_speech_config(speech_route)] if speech_route is not None else []),
         ],
     }
@@ -840,17 +847,14 @@ def _route_config(route: _ServerRoute, policy_gateway: PolicyGateway | None) -> 
     """A tool server's route; its policies stand in the order the gateway applies them."""
     server = route.server
     enduser = f"apiKey.{_KEY_ENDUSER}"
-    ext_authz = (
-        {"extAuthz": _ext_authz(policy_gateway, server.name, server.access, enduser)}
-        if policy_gateway is not None
-        else {}
-    )
+    # Every tool of a server is of the server's kind.
+    kind = json.dumps(server.access)
     return {
         "name": server.name,
         "matches": [{"path": {"exact": f"/mcp/{server.name}"}}],
         "policies": {
             "apiKey": {"mode": "strict", "keys": [_api_key(key) for key in route.keys]},
-            **ext_authz,
+            **_ext_authz(policy_gateway, server.name, kind, enduser),
             "mcpAuthorization": {"rules": [_tool_rule(pattern) for pattern in server.tools]},
             "backendAuth": _backend_auth(server.credential),
         },
@@ -859,51 +863,77 @@ def _route_config(route: _ServerRoute, policy_gateway: PolicyGateway | None) -> 
 
 
 def _ext_authz(
-    policy_gateway: PolicyGateway, route: str, kind: ToolAccess, enduser: str
+    policy_gateway: PolicyGateway | None, route: str, kind: str, enduser: str
 ) -> dict[str, Any]:
-    """The question a route asks the policy gateway before every tool call.
+    """A route's `extAuthz` policy: the question it asks the policy gateway before every tool
+    call. Nothing where the declaration names no policy gateway.
 
     The one entry carries a condition and nothing follows it, so a request
     that is no tool call asks nobody. A call without an answer in time is
     refused, and so is one whose body is over the limit: never passed on
     unread. The metadata names the call, each key one CEL expression of an
-    object: `call` holds the route and the kind, and always evaluates;
-    `person` holds the handle, and the gateway leaves the key out where the
-    expression yields nothing, as for the machines' key. Kept apart, so a
-    call nobody stands behind still names its route and kind.
+    object: `call` holds the route and `kind`, the CEL expression of the
+    call's kind, and always evaluates; `person` holds the handle, and the
+    gateway leaves the key out where the expression yields nothing, as for
+    the machines' key. Kept apart, so a call nobody stands behind still
+    names its route and kind.
     """
-    return {
-        "conditional": [
-            {
-                "condition": _TOOL_CALL,
-                "host": policy_gateway.address,
-                "policies": {"http": {"requestTimeout": f"{_POLICY_TIMEOUT_SECONDS}s"}},
-                "protocol": {
-                    "grpc": {
-                        "metadata": {
-                            "call": json.dumps({"route": route, "kind": kind}),
-                            "person": f'{{"handle": {enduser}}}',
-                        }
-                    }
-                },
-                "failureMode": "deny",
-                "includeRequestHeaders": list(_POLICY_HEADERS),
-                "includeRequestBody": {"maxRequestBytes": _POLICY_BODY_BYTES},
+    if policy_gateway is None:
+        return {}
+    question = {
+        "condition": _TOOL_CALL,
+        "host": policy_gateway.address,
+        "policies": {"http": {"requestTimeout": f"{_POLICY_TIMEOUT_SECONDS}s"}},
+        "protocol": {
+            "grpc": {
+                "metadata": {
+                    "call": f'{{"route": {json.dumps(route)}, "kind": {kind}}}',
+                    "person": f'{{"handle": {enduser}}}',
+                }
             }
-        ]
+        },
+        "failureMode": "deny",
+        "includeRequestHeaders": list(_POLICY_HEADERS),
+        "includeRequestBody": {"maxRequestBytes": _POLICY_BODY_BYTES},
     }
+    return {"extAuthz": {"conditional": [question]}}
 
 
-def _connector_config(route: _ConnectorRoute) -> dict[str, Any]:
-    """A connector's route: Authentik's sign-in, the declared persons only, the caller named.
+def _kind_expression(connector: Connector) -> str:
+    """The CEL expression of the called tool's kind, as the connector declares it.
+
+    A tool of another kind than read is found by its exact name, a read by
+    the rule of its entry. A tool the connector does not declare gets a kind
+    no rule allows, so the answer never falls to the route's tool list alone.
+    The expression always yields a value: one that did not would take the
+    route's name out of the question with it.
+    """
+    named = "".join(
+        f"mcp.tool.name in {json.dumps(list(entries))} ? {json.dumps(kind)} : "
+        for kind, entries in connector.tools.items()
+        if kind != "read"
+    )
+    reads = " || ".join(_tool_rule(entry) for entry in connector.tools.get("read", ()))
+    read = f'({reads}) ? "read" : ' if reads else ""
+    return f"{named}{read}{json.dumps(_UNDECLARED)}"
+
+
+def _connector_config(
+    route: _ConnectorRoute, policy_gateway: PolicyGateway | None
+) -> dict[str, Any]:
+    """A connector's route: Authentik's sign-in, the declared persons only, the caller named;
+    its policies stand in the order the gateway applies them.
 
     Authentik registers no clients, so the gateway answers a registration with
     the pre-registered client. A token of anyone but the declared persons is
-    refused on the way to the server, after the sign-in that reads it.
+    refused on the way to the server, after the sign-in that reads it and
+    after the policy gateway was asked. It is asked as on a tool server's
+    route, with the person who signed in and the called tool's kind.
     """
     connector = route.connector
     paths = [connector.path, *(path.format(path=connector.path) for path in _OAUTH_PATHS)]
     persons = f"{_TOKEN_ENDUSER} in {json.dumps(route.handles)}"
+    kind = _kind_expression(connector)
     return {
         "name": connector.name,
         "matches": [{"path": {"exact": path}} for path in paths],
@@ -918,7 +948,8 @@ def _connector_config(route: _ConnectorRoute) -> dict[str, Any]:
                     "bearerMethodsSupported": ["header"],
                 },
             },
-            "mcpAuthorization": {"rules": [_tool_rule(p) for p in connector.tools]},
+            **_ext_authz(policy_gateway, connector.name, kind, _TOKEN_ENDUSER),
+            "mcpAuthorization": {"rules": [_tool_rule(entry) for entry in connector.served]},
             "backendAuth": _backend_auth(connector.credential),
         },
         "backends": [

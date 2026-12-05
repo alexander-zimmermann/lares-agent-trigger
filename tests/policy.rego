@@ -27,6 +27,12 @@ allowed if {
 
 out_of_range if arguments.value > 100
 
+# A write needs a person behind it.
+allowed if {
+	call.kind == "write"
+	person
+}
+
 default reason := "no rule allows this call"
 
 reason := sprintf("%s on %s: %v is out of range for %s", [tool, call.route, arguments.value, person]) if {

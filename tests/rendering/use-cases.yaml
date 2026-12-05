@@ -1,8 +1,9 @@
 # Every surface once: a chat with a request server and GitHub's reads, an
 # event, a schedule that reads and keeps its memory through the cron surface,
-# a dormant schedule naming a writing server nothing else uses, the policy
-# gateway every tool server's route asks, a connector a person signs in to,
-# and speech to text with a client besides the profiles.
+# a dormant schedule naming a writing server no other use case may hold, the
+# policy gateway every route asks, a connector a person signs in to, serving
+# tools of three kinds and leaving the request tools out, and speech to text
+# with a client besides the profiles.
 
 ledger_hook:
   trigger_url: http://lares-agent-trigger.agents.svc.cluster.local:8080
@@ -68,7 +69,10 @@ connectors:
     url: http://lares-mcp-bridge.lares-mcp-bridge.svc.cluster.local:8080/mcp
     credential: {secret: agentgateway-keys, key: lares-mcp-bridge, header: Authorization}
     timeout_seconds: 60
-    tools: ["*"]
+    tools:
+      read: [list_*, get_current_knx, get_episode, query_*, correlate_events, search_wiki]
+      memory: [get_memory]
+      write: [update_wiki_page, set_verdict]
 
 speech:
   url: https://api.openai.com

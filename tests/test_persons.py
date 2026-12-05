@@ -11,7 +11,8 @@ import pytest
 from lares_agent_trigger.persons import PersonsFile, load_persons_file
 from lares_agent_trigger.use_cases import load_use_case_file
 
-# The messenger holds lares, lares-control and github; claude-ai is the connector.
+# The messenger holds lares, lares-control and github; lares-wiki writes; claude-ai is the
+# connector.
 USE_CASES = Path(__file__).parent / "rendering" / "use-cases.yaml"
 
 VALID = """
@@ -323,8 +324,33 @@ def test_a_tool_the_chat_does_not_hold_is_refused(tmp_path: Path) -> None:
     )
 
     with pytest.raises(
-        ValueError, match="person lou: tools: lares-memory is not one of the messenger use case's"
+        ValueError,
+        match="person lou: tools: lares-memory is neither one of the messenger use case's "
+        "tools \\(lares, lares-control, github\\) nor a writing tool server",
     ):
+        _load(tmp_path, text)
+
+
+def test_a_person_holds_a_writing_server_by_naming_it(tmp_path: Path) -> None:
+    """lares-wiki writes, so no use case holds it, the chat neither: it reaches only who names
+    it, and lou, who does not, is left without."""
+    text = (VALID + PERSONS).replace(
+        "    tools: [lares, lares-control, github]\n",
+        "    tools: [lares, lares-control, github, lares-wiki]\n",
+    )
+
+    declared = _load(tmp_path, text)
+    assert declared.persons["kim"].tools == ("lares", "lares-control", "github", "lares-wiki")
+    assert "lares-wiki" not in declared.persons["lou"].tools
+
+
+def test_a_writing_server_nobody_declared_is_refused(tmp_path: Path) -> None:
+    text = (VALID + PERSONS).replace(
+        "    tools: [lares, lares-control, github]\n",
+        "    tools: [lares, lares-control, github, wiki-write]\n",
+    )
+
+    with pytest.raises(ValueError, match="person kim: tools: wiki-write is neither one of"):
         _load(tmp_path, text)
 
 

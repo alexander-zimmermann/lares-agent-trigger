@@ -24,6 +24,7 @@ TOOLS = (
     "query_timeseries",
     "request_knx_write",
     "get_memory",
+    "update_wiki_page",
     "set_verdict",
 )
 

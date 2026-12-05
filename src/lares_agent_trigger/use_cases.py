@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 import yaml
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -63,10 +64,40 @@ OutputTarget = Literal[
 EventSource = Literal["episode", "alert", "pull_request", "ets_export", "new_device"]
 CONSUMED_EVENT_SOURCES: frozenset[EventSource] = frozenset({"episode"})
 
-# Where a tool server may be granted: `read` anywhere, `write` only to the schedule
-# use cases that name it, `request` (a request a person approves) only to the chat,
-# `memory` (a use case's own memory) only to the use cases that keep one.
+# Where a tool server may be granted: `read` anywhere, `write` only to the persons who
+# name it, `request` (a request a person approves) only to the chat, `memory` (a use
+# case's own memory) only to the use cases that keep one. A connector says the same of
+# each tool it serves: its kind.
 ToolAccess = Literal["read", "write", "request", "memory"]
+
+# What makes an entry of `tools` a glob, as fnmatch reads it.
+_GLOB = re.compile(r"[*?\[]")
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _endpoint(url: str) -> tuple[str, str, int | None, tuple[str, ...], str]:
+    """Where a URL leads, so that one endpoint written two ways is one in every comparison.
+
+    Scheme and host in lower case, the port written out or the scheme's own,
+    and the path without its empty segments: a trailing or a doubled slash
+    names no other endpoint. Two names of one host stay two.
+    """
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    port = parts.port or _DEFAULT_PORTS.get(scheme)
+    segments = tuple(segment for segment in parts.path.split("/") if segment)
+    return scheme, parts.hostname or "", port, segments, parts.query
+
+
+def _is_a_url(url: str) -> str:
+    """Refuse a URL whose port is no number, here and not in a comparison later."""
+    _endpoint(url)
+    return url
+
+
+# The address of an MCP endpoint, which the gateway calls.
+EndpointUrl = Annotated[str, Field(min_length=1), AfterValidator(_is_a_url)]
 
 # The speech route's name and path: OpenAI's transcriptions, where Hermes and Open WebUI
 # call a base URL ending in /v1.
@@ -258,19 +289,31 @@ class ToolServer(_Strict):
 
     The gateway attaches `credential`; the harness calls the route with its
     profile's gateway key, and both wait `timeout_seconds` for a call to
-    return. `tools` (names or `*`/`?` globs) is the route's tool
-    list and the harness's include list on top. The gateway names the caller to a server
-    in the cluster: the route, and the person behind the key; a server
-    outside it, such as a vendor's hosted one, gets the credential only.
+    return. `tools` is the route's tool list and the harness's include list
+    on top: names, and on a read server `*`/`?` globs as well. A server of
+    any other access names its tools, so none reaches a holder by a glob.
+    The gateway names the caller to a server in the cluster: the route, and
+    the person behind the key; a server outside it, such as a vendor's
+    hosted one, gets the credential only.
     """
 
     kind: Literal["http"]
     name: str = Field(min_length=1)
-    url: str = Field(min_length=1)
+    url: EndpointUrl
     credential: Credential
     timeout_seconds: int = Field(gt=0)
     access: ToolAccess
     tools: tuple[str, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _only_a_read_server_takes_a_glob(self) -> ToolServer:
+        for entry in self.tools:
+            if self.access != "read" and _GLOB.search(entry):
+                raise ValueError(
+                    f"tool server {self.name}: tools: {entry} is a glob; only a read server "
+                    f"takes one, a {self.access} server names its tools"
+                )
+        return self
 
 
 class Connector(_Strict):
@@ -281,16 +324,38 @@ class Connector(_Strict):
     application's pre-registered client, the tokens' audience. The gateway
     calls `url` with `credential`, waits `timeout_seconds` for a call to
     return, and serves `tools` to the persons the person declaration names.
+
+    `tools` says what kind each tool is, in the words of a tool server's
+    `access`: the policy gateway is told the kind with every call, as on the
+    tool's own server's route. A read tool is a name or a `*`/`?` glob; a
+    tool of any other kind is named, so it reaches the connector by its
+    exact name only.
     """
 
     name: str = Field(min_length=1)
     path: str = Field(pattern=r"^/")
     issuer: str = Field(min_length=1)
     client_id: str = Field(min_length=1)
-    url: str = Field(min_length=1)
+    url: EndpointUrl
     credential: Credential
     timeout_seconds: int = Field(gt=0)
-    tools: tuple[str, ...] = Field(min_length=1)
+    tools: dict[ToolAccess, Annotated[tuple[str, ...], Field(min_length=1)]] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _only_a_read_tool_is_a_glob(self) -> Connector:
+        for kind, entries in self.tools.items():
+            for entry in entries:
+                if kind != "read" and _GLOB.search(entry):
+                    raise ValueError(
+                        f"connector {self.name}: tools: {kind}: {entry} is a glob; only read "
+                        f"tools take one, a {kind} tool is named"
+                    )
+        return self
+
+    @property
+    def served(self) -> tuple[str, ...]:
+        """Every entry of `tools`, whatever its kind, in file order."""
+        return tuple(entry for entries in self.tools.values() for entry in entries)
 
 
 class SealedKey(_Strict):
@@ -448,8 +513,8 @@ def load_use_case_file(path: Path) -> UseCaseFile:
 
     Every failure — missing file, unparsable YAML, a field the schema does not
     know, two entries of one name, two chats, a tool server an enabled use case
-    may not hold — is a ``ValueError`` naming the file, so the startup log and
-    the pre-commit hook say what to fix.
+    may not hold, a connector's tool of two kinds — is a ``ValueError`` naming
+    the file, so the startup log and the pre-commit hook say what to fix.
     """
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -531,8 +596,42 @@ def _connectors(
                 f"{routes[connector.path]}"
             )
         routes[connector.path] = f"the path of connector {connector.name}"
+        _check_one_kind_per_tool(path, connector, servers)
         connectors[connector.name] = connector
     return connectors
+
+
+def _check_one_kind_per_tool(
+    path: Path, connector: Connector, servers: Mapping[str, ToolServer]
+) -> None:
+    """Refuse a connector's tool of two kinds: within its own declaration, or against the
+    `access` of a tool server on the same endpoint that grants the tool.
+
+    The policy gateway decides a tool by its name and is told its kind, so a
+    tool is of one kind on every route that serves it. An entry is compared
+    as `_check_one_server_per_tool` compares two servers': read as a name,
+    it must match no entry of another kind. Only read entries are globs, on
+    a connector and on a tool server, so every pair compared here holds a
+    name: no glob hands the connector a tool that is no read.
+    """
+    declared = [(kind, entry) for kind, entries in connector.tools.items() for entry in entries]
+    for kind, entry in declared:
+        for other_kind, other in declared:
+            if other_kind != kind and fnmatchcase(other, entry):
+                raise ValueError(
+                    f"{path}: connector {connector.name}: tools: {entry} is declared {kind} "
+                    f"and {other} {other_kind}; a tool is of one kind"
+                )
+        for server in servers.values():
+            if _endpoint(server.url) != _endpoint(connector.url) or server.access == kind:
+                continue
+            for granted in server.tools:
+                if fnmatchcase(granted, entry) or fnmatchcase(entry, granted):
+                    raise ValueError(
+                        f"{path}: connector {connector.name}: tools: {entry} is declared "
+                        f"{kind}, and tool server {server.name} grants {granted} as "
+                        f"{server.access}"
+                    )
 
 
 def _check_speech_names(
@@ -559,13 +658,14 @@ def _check_one_server_per_tool(path: Path, servers: Mapping[str, ToolServer]) ->
     """Refuse a tool two servers on one endpoint grant, so it keeps the access of its one server.
 
     An entry of one server, read as a name, must match no entry of another on
-    the same URL; for globs that catches the overlaps a declaration can show
-    (`get_*` over `get_write_request`), not every pair two globs could share.
-    Servers on other endpoints serve tools of their own.
+    the same endpoint (`get_*` over `get_write_request`). Only a read server
+    takes a glob, so a pair of two globs is a pair of two read servers: an
+    overlap only both globs show goes unseen there, and changes no tool's
+    access. Servers on other endpoints serve tools of their own.
     """
     for server in servers.values():
         for other in servers.values():
-            if other is server or other.url != server.url:
+            if other is server or _endpoint(other.url) != _endpoint(server.url):
                 continue
             for pattern in server.tools:
                 for entry in other.tools:
@@ -574,6 +674,17 @@ def _check_one_server_per_tool(path: Path, servers: Mapping[str, ToolServer]) ->
                             f"{path}: tool server {server.name}: {pattern} also grants "
                             f"{entry} of tool server {other.name}; a tool sits on one server only"
                         )
+
+
+# Why no use case holds a writing server, by what starts it: the harness hands a list to
+# every run on a surface, and a writing server reaches only who names it.
+_NO_WRITING_SERVER = {
+    "message": " and reaches only the persons who name it, never the chat as a whole",
+    "schedule": ", and the Jobs API gives a cron job no tool list of its own; it stays "
+    "dormant until the harness can carry one",
+    "event": ", and /v1/runs gives an event run no tool list of its own; it stays dormant "
+    "until the harness can carry one",
+}
 
 
 def _check_grants(path: Path, use_case: UseCase, servers: Mapping[str, ToolServer]) -> None:
@@ -587,16 +698,10 @@ def _check_grants(path: Path, use_case: UseCase, servers: Mapping[str, ToolServe
             raise ValueError(
                 f"{path}: use case {use_case.name}: tools: no tool server named {name}"
             )
-        if server.access == "write" and not use_case.is_schedule:
-            raise ValueError(
-                f"{path}: use case {use_case.name}: tools: {name} writes and is granted "
-                "to schedule use cases only"
-            )
         if server.access == "write":
             raise ValueError(
-                f"{path}: use case {use_case.name}: tools: {name} writes, and the Jobs API "
-                "gives a cron job no tool list of its own; it stays dormant until the "
-                "harness can carry one"
+                f"{path}: use case {use_case.name}: tools: {name} writes"
+                f"{_NO_WRITING_SERVER[use_case.trigger.kind]}"
             )
         if server.access == "request" and not use_case.is_chat:
             raise ValueError(

@@ -128,13 +128,16 @@ def test_a_dormant_person_renders_nothing_but_their_inactive_account(tmp_path: P
 
 
 def test_a_dormant_use_case_renders_nothing(tmp_path: Path) -> None:
-    """The dormant entry is the only one naming lares-wiki: no entry, no route."""
+    """With the dormant entry or without, the files are the same. It names lares-wiki, whose
+    route is there for kim alone: once kim does not name it, nothing renders it."""
     text = USE_CASES.read_text(encoding="utf-8")
     without = text[: text.index("  - name: basalte-prose")]
+    unnamed = _PERSONS_TEXT.replace("github, lares-wiki]", "github]")
 
     assert _render(tmp_path, without) == _render(tmp_path)
     assert "lares-wiki" not in _config(tmp_path)["mcp_servers"]
-    assert "lares-wiki" not in _routes(tmp_path)
+    assert "lares-wiki" in _routes(tmp_path)
+    assert "lares-wiki" not in _routes(tmp_path, unnamed)
 
 
 def _values(tmp_path: Path, persons: str | None = None) -> dict[str, Any]:
@@ -333,11 +336,12 @@ def test_a_credential_in_another_header_goes_as_it_is(tmp_path: Path) -> None:
 
 def test_a_glob_inside_a_name_becomes_an_anchored_pattern(tmp_path: Path) -> None:
     text = USE_CASES.read_text(encoding="utf-8").replace(
-        "[get_memory, append_memory]", '[get_memory, append_memory, fetch_*_runs, "get_?ag"]'
+        "[get_*, list_*, search_*, issue_read, pull_request_read]",
+        '[get_*, list_*, fetch_*_runs, "get_?ag"]',
     )
-    memory = _routes(tmp_path, use_cases=text)["lares-memory"]
+    github = _routes(tmp_path, use_cases=text)["github"]
 
-    assert memory["policies"]["mcpAuthorization"]["rules"][2:] == [
+    assert github["policies"]["mcpAuthorization"]["rules"][2:] == [
         'mcp.tool.name.matches("^fetch_.*_runs$")',
         'mcp.tool.name.matches("^get_.ag$")',
     ]
@@ -367,6 +371,45 @@ def test_naming_the_policy_gateway_adds_ext_authz_to_the_routes_and_nothing_else
     assert "extAuthz" in routes
     assert without.pop("routes.values.yaml") == _without_ext_authz(routes)
     assert without == named
+
+
+def _asked(route: dict[str, Any]) -> dict[str, str]:
+    """What a route tells the policy gateway of a call: the metadata of its one question."""
+    (question,) = route["policies"]["extAuthz"]["conditional"]
+    metadata: dict[str, str] = question["protocol"]["grpc"]["metadata"]
+    return metadata
+
+
+def test_a_connectors_route_asks_the_policy_gateway_as_a_tool_servers_does(
+    tmp_path: Path,
+) -> None:
+    """The same question after the sign-in and before the tool list; only who and what kind
+    differ, so the rest is the tool server's word for word."""
+    routes = _routes(tmp_path)
+    (connector,) = routes["claude-ai"]["policies"]["extAuthz"]["conditional"]
+    (server,) = routes["lares"]["policies"]["extAuthz"]["conditional"]
+
+    assert list(routes["claude-ai"]["policies"]) == [
+        "mcpAuthentication",
+        "extAuthz",
+        "mcpAuthorization",
+        "backendAuth",
+    ]
+    assert {**connector, "protocol": None} == {**server, "protocol": None}
+
+
+def test_a_connector_of_named_tools_only_knows_no_read(tmp_path: Path) -> None:
+    """Without a read entry the kind is found by name alone, and any other tool has none."""
+    text = USE_CASES.read_text(encoding="utf-8")
+    start = text.index("      read: [list_*, get_current_knx")
+    only_named = text[:start] + text[text.index("      memory: [get_memory]") :]
+
+    asked = _asked(_routes(tmp_path, use_cases=only_named)["claude-ai"])
+    assert asked["call"] == (
+        '{"route": "claude-ai", "kind": '
+        'mcp.tool.name in ["get_memory"] ? "memory" : '
+        'mcp.tool.name in ["update_wiki_page", "set_verdict"] ? "write" : "undeclared"}'
+    )
 
 
 def test_a_connector_nobody_signs_in_to_has_no_route(tmp_path: Path) -> None:

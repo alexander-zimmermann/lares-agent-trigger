@@ -40,11 +40,13 @@ platform_toolsets:
     - hermes-discord
     - lares
     - lares-control
+    - lares-wiki
     - github
   api_server:
     - skills
     - lares
     - lares-control
+    - lares-wiki
     - github
 hooks:
   outbound:
@@ -82,6 +84,16 @@ mcp_servers:
       include:
         - request_knx_write
         - get_write_request
+      resources: false
+      prompts: false
+  lares-wiki:
+    url: http://agentgateway.agents.svc.cluster.local:8080/mcp/lares-wiki
+    headers:
+      Authorization: Bearer ${env:GATEWAY_KEY}
+    timeout: 60
+    tools:
+      include:
+        - update_wiki_page
       resources: false
       prompts: false
   github:
