@@ -1,7 +1,8 @@
 # Every surface once: a chat with a request server and GitHub's reads, an
 # event, a schedule that reads and keeps its memory through the cron surface,
-# a dormant schedule naming a writing server nothing else uses, a connector a
-# person signs in to, and speech to text with a client besides the profiles.
+# a dormant schedule naming a writing server nothing else uses, the policy
+# gateway every tool server's route asks, a connector a person signs in to,
+# and speech to text with a client besides the profiles.
 
 ledger_hook:
   trigger_url: http://lares-agent-trigger.agents.svc.cluster.local:8080
@@ -11,6 +12,9 @@ gateway:
   url: http://agentgateway.agents.svc.cluster.local:8080
   otlp_endpoint: http://alloy-alloy-receiver.alloy.svc.cluster.local:4318
   key_env: GATEWAY_KEY
+
+policy_gateway:
+  address: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:9191
 
 tool_servers:
   - name: lares

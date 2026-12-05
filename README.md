@@ -59,7 +59,7 @@ scripts:
     enabled: true
 ```
 
-`tools` names tool servers, which the same file declares beside the use cases, together with where the harness reports every finished turn, the gateway every tool server sits behind, and the connectors a person signs in to on it:
+`tools` names tool servers, which the same file declares beside the use cases, together with where the harness reports every finished turn, the gateway every tool server sits behind, the policy gateway it asks before every tool call, and the connectors a person signs in to on it:
 
 ```yaml
 ledger_hook:
@@ -70,6 +70,9 @@ gateway:
   url: http://agentgateway.agents.svc.cluster.local:8080                  # where the harness reaches it
   otlp_endpoint: http://alloy-alloy-receiver.alloy.svc.cluster.local:4318  # where it sends a span of every call
   key_env: GATEWAY_KEY        # the variable every profile holds its one key for the gateway in
+
+policy_gateway:               # optional: without it no route asks anybody
+  address: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:9191  # host:port of its gRPC port
 
 tool_servers:
   - name: lares
@@ -94,6 +97,8 @@ Every tool server is an HTTP endpoint behind a route of its own on one gateway, 
 | `memory`  | use cases with `memory: true` only: their own memory, read and appended through the bridge. A surface the harness shares — all event runs, all cron jobs — carries it only when every enabled use case on it keeps a memory |
 
 A tool sits on one server only: the loader refuses a declaration where an entry of one server matches an entry of another on the same `url`, so `get_*` on the read server and `get_write_request` on the gate's request server cannot stand side by side — the read server then lists its `get_` tools by name. GitHub's `get_*` is GitHub's own.
+
+The policy gateway is what the gateway asks before every tool call: [Open Policy Agent](https://www.openpolicyagent.org), answering Envoy's external authorization over gRPC at `address`. Once the file names it, every tool server's route asks it and refuses the call it gets no answer for (see [What the policy gateway is asked](#what-the-policy-gateway-is-asked)); a file that names none renders the routes as they were before, byte for byte. The loader refuses an `address` that is not `host:port`.
 
 A connector is a person's own MCP client, such as the claude.ai connector, signed in through Authentik on a public path of the gateway:
 
@@ -273,6 +278,7 @@ Every `mcp_servers` entry has the same shape: the profile's route on the gateway
 The routes are the chart's `config`, which the chart joins to lares's own values into the gateway's one config file: the gateway `default` on the port of `gateway.url` and the routes attached to it. The gateway's own settings and any other gateway, such as its UI's, are lares's. There is one route per tool server a profile holds, at `/mcp/<server>`, one per connector an enabled person holds, at its `path`, and the speech route if declared. Each MCP route:
 
 - signs the caller in: a tool server's route takes the key of each profile that reaches the server there (`apiKey`, strict) and no other, a person's key carrying their handle as `enduser_id`; a connector's runs Authentik's sign-in (`mcpAuthentication` with the `authentik` provider) and answers the metadata paths beside its path, a registration with the pre-registered `client_id`;
+- asks the policy gateway before every tool call, once the declaration names one: a tool server's route only, a connector's not yet (see [What the policy gateway is asked](#what-the-policy-gateway-is-asked));
 - lets through only its `tools`, one `mcpAuthorization` rule per entry: a name by itself, a trailing glob by its prefix, any other `*` and `?` as an anchored pattern; an entry with `[` is refused. A connector's route lets through only the persons holding it, by the token's `preferred_username`: anyone else Authentik signs in is refused at the gateway, before the call to the server;
 - attaches the server's `credential` from the file `/etc/agentgateway/credentials/<secret>/<key>`;
 - names the caller to a server in the cluster (a host under `.svc.cluster.local`) on every call: `X-Client-Id`, the route's name, and `X-Enduser-Id`, the key's `enduser_id` or the token's `preferred_username`. The gateway sets both after copying the caller's headers, so a value the caller sent is overwritten, and one with no person behind it is removed. A server outside the cluster, such as a vendor's hosted one, is told nobody;
@@ -281,6 +287,53 @@ The routes are the chart's `config`, which the chart joins to lares's own values
 The speech route takes every enabled profile's key, a person's carrying their handle as `enduser_id`, and each client's, carrying the client's name: the variable `<CLIENT>_GATEWAY_KEY`, named after the client whatever its Secret calls the key, so no client takes a profile's variable. It attaches OpenAI's `credential` the same way and passes the upload on as it came (`ai.routes: detect`): on a route of its own the gateway would take the request for a chat and refuse the form. It still reads the form's `model` for the span. The provider's host is the declared `url`'s, over TLS for `https://`, and the gateway waits `timeout_seconds` for the transcript.
 
 The chart's config file is a ConfigMap the gateway watches, so a changed route reaches it without a restart. A route's keys are variables the gateway expands when it loads the file (`${KIM_GATEWAY_KEY}`, the sealed key's name upper case and underscored), set from `hermes-credentials`, or a speech client's own Secret, at start; a resealed key rolls the gateway through the reloader. A connector's `issuer` is expanded the same way: lares sets the cluster's `AUTHENTIK_URL` beside the rendered values. Every credential is a file the gateway watches, and kubelet swaps a changed Secret in whole, so a renewed token or bridge key reaches the next call without a restart; a Secret that also holds a speech client's key rolls the gateway on every change, its credentials included. Every call is a span to `gateway.otlp_endpoint`, kept at `${TRACING_SAMPLING_RATIO}`: lares sets the share on the gateway's pod as on every service of the platform, and the gateway does not start without it. A span names whoever called as `enduser.id`: the key's `enduser_id`, else the token's `preferred_username`; the machines' key names nobody.
+
+### What the policy gateway is asked
+
+Once `policy_gateway` is declared, every tool server's route carries `extAuthz`, between the sign-in and the tool list: the gateway asks the policy gateway first, so it may allow a call the route's tool list then refuses. The route asks:
+
+- only for a tool call (`condition: has(mcp.tool)`): `initialize`, `tools/list` and notifications ask nobody, and pass while the policy gateway is down;
+- with 2 seconds for the answer (`policies.http.requestTimeout`), and refuses the call it gets none for (`failureMode: deny`): the caller gets `403`;
+- with the call's body up to 1 MiB (`includeRequestBody.maxRequestBytes`); a larger call is refused with `413`, never passed on unread;
+- with one header of the call, `content-type`, which Open Policy Agent needs to parse the body. The caller's key stays at the gateway, so the decision log holds none;
+- with the call named in the gRPC metadata.
+
+This is where each of these arrives in Open Policy Agent's `input`, as the container test reads it from the decision log of a real one (first proven with agentgateway v1.8.1 and Open Policy Agent 1.23.0):
+
+| What                 | Where in `input`                                             | Value                                                                   |
+| -------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| the person           | `attributes.metadataContext.filterMetadata.person.handle`    | the handle on the caller's key; the key `person` is missing altogether for a key that names nobody, the machines' |
+| the route            | `attributes.metadataContext.filterMetadata.call.route`       | the route's name, which is the tool server's                            |
+| the kind             | `attributes.metadataContext.filterMetadata.call.kind`        | the tool server's `access`: `read`, `write`, `request` or `memory`      |
+| the tool             | `parsed_body.params.name`                                    | as the caller sent it                                                   |
+| its arguments        | `parsed_body.params.arguments`                               | the JSON object as sent                                                 |
+| the JSON-RPC `id`    | `parsed_body.id`                                             | a number or a string, as sent                                           |
+| the call's headers   | `attributes.request.http.headers`                            | `content-type` and nothing else                                         |
+| the body once more   | `attributes.request.http.body`                               | the whole call as one string: a mask for a large argument has to cover it too |
+
+The metadata is two keys, each one CEL expression of an object. `call` is made of literals and always arrives. `person` reads the key's `enduser_id`, and the gateway drops a key whose expression yields nothing: a rule that needs a person asks whether `person` is there.
+
+The trace is not in `input`. The gateway hands the call's trace context on with the question, and with `distributed_tracing` on, Open Policy Agent continues that trace: the decision line carries its `trace_id`.
+
+What the policy gateway answers is what the caller gets. For a refusal the client can read, the rule returns HTTP 200 and a result under the call's `id`, which the gateway passes on as it is, and the bridge is never called:
+
+```rego
+decision := {
+	"allowed": false,
+	"http_status": 200,
+	"headers": {"content-type": "application/json"},
+	"body": json.marshal({
+		"jsonrpc": "2.0",
+		"id": input.parsed_body.id,
+		"result": {
+			"content": [{"type": "text", "text": json.marshal({"refused": reason})}],
+			"structuredContent": {"refused": reason},
+		},
+	}),
+}
+```
+
+The test's policy, [`tests/policy.rego`](tests/policy.rego), decides from these fields and no other.
 
 ### The web chat's connections
 
@@ -696,7 +749,7 @@ Environment variables; every secret can arrive as a mounted file instead of a li
 
 ## Tests
 
-The generator is pure and tested apart: the declarations in `tests/rendering/` go in, and every rendered file must equal its expected file in `tests/rendering/expected/`; after a deliberate change, `UPDATE_RENDERING=1 uv run pytest tests/test_generate.py` rewrites them for review. The rendered routes also run as the harness runs them: agentgateway in a container with the rendered values, a stand-in bridge under the bridge's and GitHub's names, a stand-in Authentik, a stand-in OpenAI over plain HTTP, a stand-in OTLP receiver whose exports the test searches for `enduser.id`, and tokens the test signs itself.
+The generator is pure and tested apart: the declarations in `tests/rendering/` go in, and every rendered file must equal its expected file in `tests/rendering/expected/`; after a deliberate change, `UPDATE_RENDERING=1 uv run pytest tests/test_generate.py` rewrites them for review. The rendered routes also run as the harness runs them: agentgateway in a container with the rendered values, a real Open Policy Agent as the policy gateway, deciding by `tests/policy.rego` and read through its decision log, a stand-in bridge under the bridge's and GitHub's names, a stand-in Authentik, a stand-in OpenAI over plain HTTP, a stand-in OTLP receiver whose exports the test searches for `enduser.id`, and tokens the test signs itself.
 
 Everything else is tested at the service's edges: an episode event goes in on a real NATS container, a hook delivery or an API request over HTTP to the app in process, the rows land in a real TimescaleDB container and the spans in an in-memory exporter. The harness, Alertmanager, Discord, Wiki.js and GitHub are fakes over `respx` that keep each service's own rules, and the mail lands at an SMTP server in the test process.
 
