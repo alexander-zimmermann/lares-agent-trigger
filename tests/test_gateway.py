@@ -1,5 +1,5 @@
-"""The rendered routes run as the gateway runs them: agentgateway, GitHub's server, a bridge,
-Authentik and OpenAI.
+"""The rendered routes run as the gateway runs them: agentgateway, Open Policy Agent, GitHub's
+server, a bridge, Authentik and OpenAI.
 
 The gateway starts as its chart starts it with the rendered values: every
 variable they name set from its sealed key, every sealed key a value of its
@@ -13,7 +13,10 @@ called with and the caller the gateway named: what a route attached shows
 there. Authentik is a stand-in serving one application's discovery and
 signing keys; the test signs the tokens. OpenAI is a stand-in over plain
 HTTP, where the declaration names OpenAI's own address, that echoes the key
-and the upload it got.
+and the upload it got. The policy gateway is no stand-in: Open Policy Agent's
+Envoy image under the declared address, deciding by `policy.rego`, with its
+decision log on the console and following the trace of the call it is asked
+about. What it was asked is read from that log.
 """
 
 from __future__ import annotations
@@ -43,6 +46,8 @@ from .test_generate import PERSONS, SETTINGS, USE_CASES
 
 # What lares deploys; Renovate bumps it.
 GATEWAY_IMAGE = "cr.agentgateway.dev/agentgateway:v1.8.1"
+# The policy gateway: Open Policy Agent with Envoy's external authorization built in.
+POLICY_GATEWAY_IMAGE = "openpolicyagent/opa:1.23.0-envoy-static"
 # The stand-in bridge's interpreter.
 BRIDGE_IMAGE = "python:3.15-slim"
 
@@ -50,6 +55,9 @@ FAKE_BRIDGE = Path(__file__).parent / "fake_bridge.py"
 FAKE_AUTHENTIK = Path(__file__).parent / "fake_authentik.py"
 FAKE_OPENAI = Path(__file__).parent / "fake_openai.py"
 FAKE_COLLECTOR = Path(__file__).parent / "fake_collector.py"
+# The rules the test's policy gateway decides by, and the rule its answer is read from.
+POLICY = Path(__file__).parent / "policy.rego"
+POLICY_DECISION = "lares/policy/decision"
 # Where the stand-in OpenAI answers, in place of the declared https://api.openai.com.
 OPENAI_URL = "http://openai:8090"
 # The cluster's Authentik, as the gateway's overlay sets it.
@@ -103,6 +111,8 @@ class Gateway:
     volume: str
     # Where the test reads what the stand-in OTLP receiver got.
     collector: str
+    # The policy gateway's container.
+    policy_gateway: str
 
     def write(self, directory: str, files: dict[str, str]) -> None:
         """Lay files into the gateway's volume as kubelet does, swapping the whole directory."""
@@ -183,7 +193,7 @@ def gateway(rendered: Rendered) -> Iterator[Gateway]:
     _docker("network", "create", network)
     _docker("volume", "create", volume)
     try:
-        gateway = Gateway(url="", container="", volume=volume, collector="")
+        gateway = Gateway(url="", container="", volume=volume, collector="", policy_gateway="")
         gateway.write("config", {"config.yaml": yaml.safe_dump(rendered.config())})
         for secret, files in rendered.credentials().items():
             gateway.write(f"credentials/{secret}", files)
@@ -205,6 +215,9 @@ def gateway(rendered: Rendered) -> Iterator[Gateway]:
         )
         containers.append(collector)
         gateway.collector = f"http://127.0.0.1:{_published(collector, otlp.port)}"
+        assert declared.policy_gateway is not None
+        gateway.policy_gateway = _policy_gateway(network, declared.policy_gateway.address)
+        containers.append(gateway.policy_gateway)
         port = urlsplit(declared.gateway.url).port
         container = _docker(
             "run",
@@ -232,6 +245,7 @@ def gateway(rendered: Rendered) -> Iterator[Gateway]:
         gateway.url = f"http://127.0.0.1:{_published(container, port)}"
         gateway.container = container
         _wait_until_serving(gateway)
+        _wait_until_deciding(gateway)
         yield gateway
     finally:
         for container in containers:
@@ -263,6 +277,38 @@ def _stand_in(
     )
 
 
+def _policy_gateway(network: str, address: str) -> str:
+    """Open Policy Agent under the declared address, answering Envoy's external authorization.
+
+    Every decision is a line on its console. It follows the trace of the call
+    it is asked about and starts none of its own; nothing receives its spans
+    here, the trace id on the decision line is what the test reads.
+    """
+    host, port = address.rsplit(":", 1)
+    settings = {
+        "plugins.envoy_ext_authz_grpc.addr": f":{port}",
+        "plugins.envoy_ext_authz_grpc.path": POLICY_DECISION,
+        "decision_logs.console": "true",
+        "distributed_tracing.type": "grpc",
+        "distributed_tracing.sample_percentage": "0",
+    }
+    return _docker(
+        "run",
+        "-d",
+        "--network",
+        network,
+        "--network-alias",
+        host,
+        "-v",
+        f"{POLICY}:/policy/{POLICY.name}:ro",
+        POLICY_GATEWAY_IMAGE,
+        "run",
+        "--server",
+        *(option for name, value in settings.items() for option in ("--set", f"{name}={value}")),
+        f"/policy/{POLICY.name}",
+    )
+
+
 def _published(container: str, port: int | None) -> str:
     """The host port Docker opened for the container's port."""
     return _docker("port", container, str(port)).splitlines()[0].rsplit(":", 1)[1]
@@ -277,7 +323,22 @@ def _wait_until_serving(gateway: Gateway) -> None:
         except httpx.TransportError:
             pass
         time.sleep(0.5)
-    raise AssertionError(_docker("logs", gateway.container))
+    raise AssertionError(_logs(gateway.container))
+
+
+def _wait_until_deciding(gateway: Gateway) -> None:
+    """A tool call is answered once the policy gateway decides; until then it is refused."""
+    session = _open(gateway, "github", _value("kim-gateway-key"))
+    if _answered(lambda: session.answer("get_episode").status_code, 200) != 200:
+        raise AssertionError(_logs(gateway.policy_gateway))
+
+
+def _logs(container: str) -> str:
+    """Everything the container wrote, to either stream."""
+    logs = subprocess.run(
+        ["docker", "logs", container], check=True, capture_output=True, text=True, timeout=300
+    )
+    return logs.stdout + logs.stderr
 
 
 class _Session:
@@ -321,8 +382,11 @@ class _Session:
         }
         response = self._post({"id": next(self._ids), "method": "initialize", "params": params})
         if response.status_code == 200:
-            self._post({"method": "notifications/initialized"})
+            self.notify("notifications/initialized")
         return response.status_code
+
+    def notify(self, method: str) -> int:
+        return self._post({"method": method}).status_code
 
     def request(self, method: str, **params: Any) -> dict[str, Any]:
         response = self._post({"id": next(self._ids), "method": method, "params": params})
@@ -338,6 +402,11 @@ class _Session:
 
     def call(self, tool: str, **arguments: Any) -> dict[str, Any]:
         return self.request("tools/call", name=tool, arguments=arguments)
+
+    def answer(self, tool: str, **arguments: Any) -> httpx.Response:
+        """The gateway's answer to a tool call as it came: its status, its headers, its body."""
+        params = {"name": tool, "arguments": arguments}
+        return self._post({"id": next(self._ids), "method": "tools/call", "params": params})
 
     def caller(self, tool: str) -> dict[str, str | None]:
         """What the bridge was told about the call: its key, the client and the person."""
@@ -670,3 +739,143 @@ def test_every_span_names_whoever_called(gateway: Gateway) -> None:
     assert _exported(gateway, _enduser("lou"))
     assert _exported(gateway, _enduser("open-webui"))
     assert _exported(gateway, _enduser("stranger"))
+
+
+def _decision(gateway: Gateway, marker: str) -> dict[str, Any]:
+    """The policy gateway's decision on the call carrying this marker, from its decision log,
+    within 10 seconds."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        for line in _logs(gateway.policy_gateway).splitlines():
+            if marker in line and '"Decision Log"' in line:
+                decision: dict[str, Any] = json.loads(line)
+                return decision
+        time.sleep(0.5)
+    raise AssertionError(f"no decision on {marker}")
+
+
+def test_the_policy_gateway_is_asked_who_calls_which_tool_with_what(gateway: Gateway) -> None:
+    """The person, the route and the kind in the metadata; the tool, its arguments and the
+    call's id in the parsed body, and the body once more as it was sent. These are the places
+    lares's rules read."""
+    marker = uuid.uuid4().hex
+    session = _open(gateway, "lares-control", _value("kim-gateway-key"))
+
+    answer = session.call("request_knx_write", name="Licht Küche", value=30, marker=marker)
+
+    assert "result" in answer
+    asked = _decision(gateway, marker)["input"]
+    assert asked["attributes"]["metadataContext"]["filterMetadata"] == {
+        "call": {"route": "lares-control", "kind": "request"},
+        "person": {"handle": "kim"},
+    }
+    assert asked["parsed_body"]["id"] == answer["id"]
+    assert asked["parsed_body"]["params"] == {
+        "name": "request_knx_write",
+        "arguments": {"name": "Licht Küche", "value": 30, "marker": marker},
+    }
+    assert json.loads(asked["attributes"]["request"]["http"]["body"]) == asked["parsed_body"]
+
+
+def test_a_call_nobody_stands_behind_names_its_route_and_kind_and_no_person(
+    gateway: Gateway,
+) -> None:
+    """The machines' key carries no handle: the metadata holds no `person` at all."""
+    marker = uuid.uuid4().hex
+
+    _open(gateway, "lares-memory", _value("gateway-key")).call("get_memory", marker=marker)
+
+    asked = _decision(gateway, marker)["input"]
+    assert asked["attributes"]["metadataContext"]["filterMetadata"] == {
+        "call": {"route": "lares-memory", "kind": "memory"}
+    }
+
+
+def test_the_callers_key_never_reaches_the_policy_gateway(gateway: Gateway) -> None:
+    """Of the call's headers it is sent the content type alone, so its log holds no key."""
+    marker, key = uuid.uuid4().hex, _value("kim-gateway-key")
+
+    _open(gateway, "lares", key).call("get_episode", marker=marker)
+
+    decision = _decision(gateway, marker)
+    assert decision["input"]["attributes"]["request"]["http"]["headers"] == {
+        "content-type": "application/json"
+    }
+    assert key not in json.dumps(decision)
+
+
+def test_a_decision_carries_the_trace_of_its_call(gateway: Gateway) -> None:
+    """The gateway hands the call's trace context on, and the decision line names the trace."""
+    marker, trace_id = uuid.uuid4().hex, uuid.uuid4().hex
+    traced = {"traceparent": f"00-{trace_id}-00f067aa0ba902b7-01"}
+
+    _open(gateway, "lares", _value("kim-gateway-key"), traced).call("get_episode", marker=marker)
+
+    assert _decision(gateway, marker)["trace_id"] == trace_id
+
+
+def test_a_refusal_reaches_the_client_as_the_tools_answer_with_its_reason(
+    gateway: Gateway,
+) -> None:
+    """HTTP 200 and a JSON result under the call's id, never an error: the harness reads a
+    reason and counts no failure of the server. The answer is the policy's, not the bridge's."""
+    session = _open(gateway, "lares-control", _value("kim-gateway-key"))
+
+    response = session.answer("request_knx_write", value=150)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/json"
+    answer = response.json()
+    assert answer["jsonrpc"] == "2.0"
+    assert answer["id"] == json.loads(response.request.content)["id"]
+    assert "error" not in answer
+    refused = {"refused": "request_knx_write on lares-control: 150 is out of range for kim"}
+    assert json.loads(answer["result"]["content"][0]["text"]) == refused
+    assert answer["result"]["structuredContent"] == refused
+
+
+def test_a_policy_gateway_that_does_not_answer_refuses_the_call(gateway: Gateway) -> None:
+    """Every tool call is refused while it is down; the handshake, a notification and the
+    listing, which never ask it, pass."""
+    key = _value("gateway-key")
+    session = _open(gateway, "lares", key)
+    _docker("stop", gateway.policy_gateway)
+    try:
+        refused = session.answer("get_episode")
+
+        assert refused.status_code == 403
+        assert "result" not in refused.text
+        assert _initialize(gateway, "lares", key) == 200
+        assert session.notify("notifications/initialized") == 202
+        assert session.tools() == ["list_episodes", "get_episode", "query_timeseries"]
+    finally:
+        # The other tests' calls are decided.
+        _docker("start", gateway.policy_gateway)
+        _wait_until_deciding(gateway)
+
+
+def test_a_call_too_large_for_the_policy_gateway_to_read_is_refused(gateway: Gateway) -> None:
+    """Half a mebibyte is read and decided; a body over the rendered 1 MiB is refused, never
+    passed on unread."""
+    session = _open(gateway, "lares", _value("gateway-key"))
+    marker = uuid.uuid4().hex
+
+    fits = session.call("get_episode", marker=marker, content="x" * (512 * 1024))
+    too_large = session.answer("get_episode", content="x" * (1024 * 1024))
+
+    assert "result" in fits
+    assert _decision(gateway, marker)["result"] == {"allowed": True}
+    assert too_large.status_code == 413
+    assert "result" not in too_large.text
+
+
+def test_the_policy_gateway_decides_before_the_routes_tool_list(gateway: Gateway) -> None:
+    """It allows a read the route's tool list then refuses: the decision line says allowed,
+    and the call still never reaches the bridge."""
+    marker = uuid.uuid4().hex
+    session = _open(gateway, "lares", _value("gateway-key"))
+
+    answer = session.call("set_verdict", marker=marker)
+
+    assert "result" not in answer
+    assert _decision(gateway, marker)["result"] == {"allowed": True}

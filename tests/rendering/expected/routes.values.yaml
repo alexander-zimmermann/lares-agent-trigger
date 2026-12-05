@@ -32,6 +32,23 @@ config:
             - key: ${LOU_GATEWAY_KEY}
               metadata:
                 enduser_id: lou
+        extAuthz:
+          conditional:
+            - condition: has(mcp.tool)
+              host: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:9191
+              policies:
+                http:
+                  requestTimeout: 2s
+              protocol:
+                grpc:
+                  metadata:
+                    call: '{"route": "lares", "kind": "read"}'
+                    person: '{"handle": apiKey.enduser_id}'
+              failureMode: deny
+              includeRequestHeaders:
+                - content-type
+              includeRequestBody:
+                maxRequestBytes: 1048576
         mcpAuthorization:
           rules:
             - mcp.tool.name.startsWith("list_")
@@ -70,6 +87,23 @@ config:
             - key: ${KIM_GATEWAY_KEY}
               metadata:
                 enduser_id: kim
+        extAuthz:
+          conditional:
+            - condition: has(mcp.tool)
+              host: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:9191
+              policies:
+                http:
+                  requestTimeout: 2s
+              protocol:
+                grpc:
+                  metadata:
+                    call: '{"route": "lares-control", "kind": "request"}'
+                    person: '{"handle": apiKey.enduser_id}'
+              failureMode: deny
+              includeRequestHeaders:
+                - content-type
+              includeRequestBody:
+                maxRequestBytes: 1048576
         mcpAuthorization:
           rules:
             - mcp.tool.name == "request_knx_write"
@@ -102,6 +136,23 @@ config:
           mode: strict
           keys:
             - key: ${GATEWAY_KEY}
+        extAuthz:
+          conditional:
+            - condition: has(mcp.tool)
+              host: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:9191
+              policies:
+                http:
+                  requestTimeout: 2s
+              protocol:
+                grpc:
+                  metadata:
+                    call: '{"route": "lares-memory", "kind": "memory"}'
+                    person: '{"handle": apiKey.enduser_id}'
+              failureMode: deny
+              includeRequestHeaders:
+                - content-type
+              includeRequestBody:
+                maxRequestBytes: 1048576
         mcpAuthorization:
           rules:
             - mcp.tool.name == "get_memory"
@@ -136,6 +187,23 @@ config:
             - key: ${KIM_GATEWAY_KEY}
               metadata:
                 enduser_id: kim
+        extAuthz:
+          conditional:
+            - condition: has(mcp.tool)
+              host: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:9191
+              policies:
+                http:
+                  requestTimeout: 2s
+              protocol:
+                grpc:
+                  metadata:
+                    call: '{"route": "github", "kind": "read"}'
+                    person: '{"handle": apiKey.enduser_id}'
+              failureMode: deny
+              includeRequestHeaders:
+                - content-type
+              includeRequestBody:
+                maxRequestBytes: 1048576
         mcpAuthorization:
           rules:
             - mcp.tool.name.startsWith("get_")

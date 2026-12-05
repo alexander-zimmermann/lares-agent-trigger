@@ -25,7 +25,10 @@ This module keeps the rules the rendering follows:
   and the gateway reads each profile's key from the harness's SealedSecret, which
   shares its namespace;
 - a route's keys are variables the gateway expands at start, a credential a
-  file it watches, and a server outside the cluster is told nobody.
+  file it watches, and a server outside the cluster is told nobody;
+- once the declaration names the policy gateway, every tool server's route asks
+  it before a tool call and refuses the call it gets no answer for; a
+  declaration that names none renders as it did before there was one.
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ from .use_cases import (
     Connector,
     Credential,
     Gateway,
+    PolicyGateway,
     Speech,
     ToolAccess,
     ToolServer,
@@ -118,6 +122,16 @@ _OAUTH_PATHS = (
     "/.well-known/oauth-authorization-server{path}/client-registration",
 )
 _CONNECTOR_SCOPES = ("openid", "profile", "email", "offline_access")
+
+# How a route asks the policy gateway: for a tool call only, never for a handshake or a
+# listing; with two seconds for the answer, the gateway's own default written out; and with
+# the call's body up to 1 MiB, under the 4 MiB Open Policy Agent receives.
+_TOOL_CALL = "has(mcp.tool)"
+_POLICY_TIMEOUT_SECONDS = 2
+_POLICY_BODY_BYTES = 1024 * 1024
+# The one header of the call the policy gateway is sent: it parses a JSON body only when told
+# it is one. The caller's key or token stays at the gateway.
+_POLICY_HEADERS = ("content-type",)
 
 # Every profile serves its API under this key; the default profile chats under the bot token.
 _API_SERVER_KEY = "API_SERVER_KEY"
@@ -802,7 +816,7 @@ def _gateway_config(
         },
         "gateways": {"default": {"port": urlsplit(gateway.url).port or 80}},
         "routes": [
-            *(_route_config(route) for route in routes),
+            *(_route_config(route, declared.policy_gateway) for route in routes),
             *(_connector_config(route) for route in connectors),
             *([_speech_config(speech_route)] if speech_route is not None else []),
         ],
@@ -822,19 +836,61 @@ def _api_key(key: _Key) -> dict[str, Any]:
     return entry
 
 
-def _route_config(route: _ServerRoute) -> dict[str, Any]:
+def _route_config(route: _ServerRoute, policy_gateway: PolicyGateway | None) -> dict[str, Any]:
+    """A tool server's route; its policies stand in the order the gateway applies them."""
     server = route.server
+    enduser = f"apiKey.{_KEY_ENDUSER}"
+    ext_authz = (
+        {"extAuthz": _ext_authz(policy_gateway, server.name, server.access, enduser)}
+        if policy_gateway is not None
+        else {}
+    )
     return {
         "name": server.name,
         "matches": [{"path": {"exact": f"/mcp/{server.name}"}}],
         "policies": {
             "apiKey": {"mode": "strict", "keys": [_api_key(key) for key in route.keys]},
+            **ext_authz,
             "mcpAuthorization": {"rules": [_tool_rule(pattern) for pattern in server.tools]},
             "backendAuth": _backend_auth(server.credential),
         },
-        "backends": [
-            _backend(server.name, server.url, server.timeout_seconds, f"apiKey.{_KEY_ENDUSER}")
-        ],
+        "backends": [_backend(server.name, server.url, server.timeout_seconds, enduser)],
+    }
+
+
+def _ext_authz(
+    policy_gateway: PolicyGateway, route: str, kind: ToolAccess, enduser: str
+) -> dict[str, Any]:
+    """The question a route asks the policy gateway before every tool call.
+
+    The one entry carries a condition and nothing follows it, so a request
+    that is no tool call asks nobody. A call without an answer in time is
+    refused, and so is one whose body is over the limit: never passed on
+    unread. The metadata names the call, each key one CEL expression of an
+    object: `call` holds the route and the kind, and always evaluates;
+    `person` holds the handle, and the gateway leaves the key out where the
+    expression yields nothing, as for the machines' key. Kept apart, so a
+    call nobody stands behind still names its route and kind.
+    """
+    return {
+        "conditional": [
+            {
+                "condition": _TOOL_CALL,
+                "host": policy_gateway.address,
+                "policies": {"http": {"requestTimeout": f"{_POLICY_TIMEOUT_SECONDS}s"}},
+                "protocol": {
+                    "grpc": {
+                        "metadata": {
+                            "call": json.dumps({"route": route, "kind": kind}),
+                            "person": f'{{"handle": {enduser}}}',
+                        }
+                    }
+                },
+                "failureMode": "deny",
+                "includeRequestHeaders": list(_POLICY_HEADERS),
+                "includeRequestBody": {"maxRequestBytes": _POLICY_BODY_BYTES},
+            }
+        ]
     }
 
 

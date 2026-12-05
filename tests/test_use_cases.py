@@ -722,3 +722,36 @@ def test_a_speech_client_name_that_is_no_handle_is_refused(tmp_path: Path, name:
 
     with pytest.raises(ValueError, match="a client's name is written like a handle"):
         load_use_cases(_write(tmp_path, broken))
+
+
+POLICY_GATEWAY = """
+policy_gateway:
+  address: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:9191
+"""
+
+
+def test_the_policy_gateway_is_read_once_the_file_names_it(tmp_path: Path) -> None:
+    declared = load_use_case_file(_write(tmp_path, VALID + POLICY_GATEWAY))
+
+    assert declared.policy_gateway is not None
+    assert declared.policy_gateway.address == (
+        "lares-policy-gateway.lares-policy-gateway.svc.cluster.local:9191"
+    )
+
+
+def test_a_file_without_the_policy_gateway_declares_none(tmp_path: Path) -> None:
+    assert load_use_case_file(_write(tmp_path, VALID)).policy_gateway is None
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["opa", "http://opa:9191", "opa:grpc", '":9191"', "opa:9191/check", "opa:0", "opa:65536"],
+)
+def test_a_policy_gateway_address_that_is_no_host_and_port_is_refused(
+    tmp_path: Path, address: str
+) -> None:
+    """The agent gateway dials a host and a port; anything else it would refuse at start."""
+    broken = VALID + f"\npolicy_gateway:\n  address: {address}\n"
+
+    with pytest.raises(ValueError, match="policy_gateway: address is host:port"):
+        load_use_cases(_write(tmp_path, broken))

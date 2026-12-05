@@ -4,10 +4,11 @@ The file lives in lares and is mounted here; the generator renders the harness
 configuration from the same models, which is why schema and loader sit in this
 package rather than in the generator alone. Beside the use cases it declares
 the tool servers they may name, the gateway every one of them sits behind, the
-connectors a person signs in to on the gateway's public address, speech to
-text through the gateway, where the harness reports every finished turn, the
-share of traces every service of the platform keeps, and the scripts the
-harness's cron runs without a model.
+policy gateway it asks before every tool call, the connectors a person signs
+in to on the gateway's public address, speech to text through the gateway,
+where the harness reports every finished turn, the share of traces every
+service of the platform keeps, and the scripts the harness's cron runs
+without a model.
 A file that does not validate is refused at startup — a half-read catalogue
 would start runs nobody declared.
 """
@@ -361,6 +362,27 @@ class Gateway(_Strict):
     key_env: str = Field(min_length=1)
 
 
+# A DNS name or an IPv4 address, then a port.
+_HOST_AND_PORT = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:([1-9][0-9]{0,4})")
+
+
+class PolicyGateway(_Strict):
+    """What the gateway asks before every tool call: allow, or refuse with a reason.
+
+    `address` is where it answers Envoy's external authorization over gRPC,
+    as `host:port`. A file that names none renders routes that ask nobody.
+    """
+
+    address: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _address_is_a_host_and_a_port(self) -> PolicyGateway:
+        matched = _HOST_AND_PORT.fullmatch(self.address)
+        if matched is None or int(matched[2]) > 65535:
+            raise ValueError(f"policy_gateway: address is host:port, not {self.address}")
+        return self
+
+
 class LedgerHook(_Strict):
     """Where the harness reports every finished turn, so each one gets its ledger row."""
 
@@ -372,6 +394,7 @@ class LedgerHook(_Strict):
 class _File(_Strict):
     ledger_hook: LedgerHook
     gateway: Gateway
+    policy_gateway: PolicyGateway | None = None
     tool_servers: list[ToolServer] = Field(min_length=1)
     connectors: list[Connector] = []
     speech: Speech | None = None
@@ -382,7 +405,7 @@ class _File(_Strict):
 @dataclass(frozen=True)
 class UseCaseFile:
     """The whole declaration by name in file order: use cases, tool servers, connectors, scripts,
-    and speech to text if declared."""
+    and the policy gateway and speech to text if declared."""
 
     use_cases: dict[str, UseCase]
     tool_servers: dict[str, ToolServer]
@@ -390,6 +413,7 @@ class UseCaseFile:
     scripts: dict[str, Script]
     ledger_hook: LedgerHook
     gateway: Gateway
+    policy_gateway: PolicyGateway | None
     speech: Speech | None
 
 
@@ -478,6 +502,7 @@ def load_use_case_file(path: Path) -> UseCaseFile:
         scripts=scripts,
         ledger_hook=parsed.ledger_hook,
         gateway=parsed.gateway,
+        policy_gateway=parsed.policy_gateway,
         speech=parsed.speech,
     )
 

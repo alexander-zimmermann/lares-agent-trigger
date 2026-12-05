@@ -343,6 +343,32 @@ def test_a_glob_inside_a_name_becomes_an_anchored_pattern(tmp_path: Path) -> Non
     ]
 
 
+def _without_ext_authz(routes: str) -> str:
+    """The routes file without every `extAuthz` policy: its line and all below it."""
+    kept, inside = [], False
+    for line in routes.splitlines(keepends=True):
+        inside = line.startswith("        extAuthz:") or (inside and line.startswith(" " * 10))
+        if not inside:
+            kept.append(line)
+    return "".join(kept)
+
+
+def test_naming_the_policy_gateway_adds_ext_authz_to_the_routes_and_nothing_else(
+    tmp_path: Path,
+) -> None:
+    """A file that names none renders byte for byte as before there was one: the routes
+    without their `extAuthz`, and every other file the same."""
+    text = USE_CASES.read_text(encoding="utf-8")
+    start = text.index("policy_gateway:\n")
+    without = _files(_render(tmp_path, text[:start] + text[text.index("tool_servers:\n") :]))
+    named = _files(_render(tmp_path))
+
+    routes = named.pop("routes.values.yaml")
+    assert "extAuthz" in routes
+    assert without.pop("routes.values.yaml") == _without_ext_authz(routes)
+    assert without == named
+
+
 def test_a_connector_nobody_signs_in_to_has_no_route(tmp_path: Path) -> None:
     persons = _PERSONS_TEXT.replace("    connectors: [claude-ai]\n", "")
 
