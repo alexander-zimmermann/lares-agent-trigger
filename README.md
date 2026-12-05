@@ -87,18 +87,18 @@ tool_servers:
     tools: [list_*, get_*, query_*, correlate_events, search_wiki]
 ```
 
-Every tool server is an HTTP endpoint behind a route of its own on one gateway, [agentgateway](https://agentgateway.dev): the bridge under each of its servers, and any other MCP server such as the official [GitHub MCP server](https://github.com/github/github-mcp-server). The harness calls the route with its profile's one gateway key, which opens the routes of the servers the profile holds and no other; the gateway serves the server's `tools` and nothing else, attaches the credential the server expects, and names the caller to a server in the cluster. The harness holds no server's credential. Both the harness and the gateway wait `timeout_seconds` for a call to return; the gateway would otherwise give up after its own 10 seconds. `tools` is the route's tool list and the harness's include list on top. `access` is where it may be granted, and the loader refuses an enabled use case that names a server it may not hold:
+Every tool server is an HTTP endpoint behind a route of its own on one gateway, [agentgateway](https://agentgateway.dev): the bridge under each of its servers, and any other MCP server such as the official [GitHub MCP server](https://github.com/github/github-mcp-server). The harness calls the route with its profile's one gateway key, which opens the routes of the servers the profile holds and no other; the gateway serves the server's `tools` and nothing else, attaches the credential the server expects, and names the caller to a server in the cluster. The harness holds no server's credential. Both the harness and the gateway wait `timeout_seconds` for a call to return; the gateway would otherwise give up after its own 10 seconds. `tools` is the route's tool list and the harness's include list on top: names, and on a read server globs as well. A server of any other `access` names its tools, and the loader refuses a glob there, so a tool that is no read reaches its holder by its exact name only. `access` is where it may be granted, and the loader refuses an enabled use case or person that names a server it may not hold:
 
 | `access`  | Granted to                                                                         |
 | --------- | ---------------------------------------------------------------------------------- |
 | `read`    | any use case                                                                       |
-| `write`   | schedule use cases only, and none while the Jobs API gives a cron job no tool list of its own (see [The cron jobs](#the-cron-jobs)) |
+| `write`   | the persons who name it in their own `tools` ([the persons](#the-persons)), and no use case: the chat's list would reach every person, a cron job gets no tool list of its own until the Jobs API takes one (see [The cron jobs](#the-cron-jobs)), and an event run none until `/v1/runs` takes one per run |
 | `request` | the chat only: what a person asks for in conversation — a write request approved elsewhere, a run started now |
 | `memory`  | use cases with `memory: true` only: their own memory, read and appended through the bridge. A surface the harness shares — all event runs, all cron jobs — carries it only when every enabled use case on it keeps a memory |
 
-A tool sits on one server only: the loader refuses a declaration where an entry of one server matches an entry of another on the same `url`, so `get_*` on the read server and `get_write_request` on the gate's request server cannot stand side by side — the read server then lists its `get_` tools by name. GitHub's `get_*` is GitHub's own.
+A tool sits on one server only: the loader refuses a declaration where an entry of one server matches an entry of another on the same `url`, so `get_*` on the read server and `get_write_request` on the gate's request server cannot stand side by side — the read server then lists its `get_` tools by name. GitHub's `get_*` is GitHub's own. Two URLs are one endpoint when they differ only in how they are written: the case of scheme and host, a port that is the scheme's own, a trailing or doubled slash. Two names of one host stay two endpoints, so the servers and connectors on one endpoint name it by one host.
 
-The policy gateway is what the gateway asks before every tool call: [Open Policy Agent](https://www.openpolicyagent.org), answering Envoy's external authorization over gRPC at `address`. Once the file names it, every tool server's route asks it and refuses the call it gets no answer for (see [What the policy gateway is asked](#what-the-policy-gateway-is-asked)); a file that names none renders the routes as they were before, byte for byte. The loader refuses an `address` that is not `host:port`.
+The policy gateway is what the gateway asks before every tool call: [Open Policy Agent](https://www.openpolicyagent.org), answering Envoy's external authorization over gRPC at `address`. Once the file names it, every tool server's and every connector's route asks it and refuses the call it gets no answer for (see [What the policy gateway is asked](#what-the-policy-gateway-is-asked)); a file that names none renders the routes as they were before, byte for byte. The loader refuses an `address` that is not `host:port`.
 
 A connector is a person's own MCP client, such as the claude.ai connector, signed in through Authentik on a public path of the gateway:
 
@@ -111,10 +111,21 @@ connectors:
     url: http://lares-mcp-bridge.lares-mcp-bridge.svc.cluster.local:8080/mcp
     credential: {secret: lares-mcp-bridge-gateway-key, key: key, header: Authorization}
     timeout_seconds: 60
-    tools: ["*"]
+    tools:                                                   # by kind, in the words of `access`
+      read: [list_*, get_episode, get_current_knx, query_*, correlate_events, search_wiki]
+      memory: [get_memory, append_memory]
+      write: [set_verdict]
 ```
 
-A person holds it by name (`connectors:` in [the persons](#the-persons)). A connector's name and path are a route's own: the loader refuses one named like a tool server or another connector, or on a path another route takes (`/mcp/<server>`, the speech route's).
+A connector says what kind each of its tools is, so the policy gateway is told the same kind for a tool on the connector's route as on its own server's. A read tool is a name or a glob; a tool of any other kind is named, so a write tool reaches a connector by its exact name only. The loader refuses:
+
+- a glob under any kind but `read`, and a `tools` that is one list: `["*"]` says no kind;
+- an entry whose kind differs from the `access` of a tool server on the same endpoint that grants the tool, compared as two servers' entries are: `read: [get_*]` beside a memory server's `get_memory` is refused, and the connector then lists its `get_` tools by name. A tool that is no read is named on both sides, so no glob takes one along;
+- a tool the connector itself declares under two kinds.
+
+A tool no tool server on that endpoint grants is of the kind the connector says.
+
+A person holds a connector by name (`connectors:` in [the persons](#the-persons)). A connector's name and path are a route's own: the loader refuses one named like a tool server or another connector, or on a path another route takes (`/mcp/<server>`, the speech route's).
 
 Speech to text, if declared, is one more route of the gateway: OpenAI's transcriptions, for every enabled profile and each client named here:
 
@@ -176,7 +187,7 @@ A person is a household member known in Git by a handle, never by a legal name, 
 persons:
   - name: kim                      # the handle: the profile's and the sign-in's, and whom the gateway names
     discord: admin                 # true: the bot routes their messages to their profile; admin: every slash command too
-    tools: [lares, lares-runs, github]   # a subset of the chat use case's tools
+    tools: [lares, lares-runs, github]   # a subset of the chat use case's tools, and any writing server by name
     connectors: [claude-ai]        # the connectors they sign in to; default none
     model: owner-subscription      # a declared model source
     keep_answers: true             # whether the person's rows keep the answers' text; default false
@@ -187,7 +198,7 @@ The loader refuses the file at pre-commit and at startup when:
 
 - two persons share a handle, a handle is no Hermes profile name of lower-case letters, digits and `-` up to 32 characters (it names the profile's volumes too), it is one Hermes keeps (`hermes`, `test`, `tmp`, `root`, `sudo`), or it is `default`, which belongs to the machines;
 - an enabled person names a connector the use-case file does not declare;
-- an enabled person names a tool the chat use case does not hold, or no chat use case is enabled;
+- an enabled person names a tool server that neither the chat use case holds nor writes, or no chat use case is enabled. A writing server (`access: write`) is on no use case's list: it reaches only the persons who name it, on a route that takes their keys alone;
 - an enabled person's source is not declared, has no `bound`, or names `anthropic` in any step: Hermes keeps that provider's login state in the default profile's credentials;
 - more than one enabled person runs on a `shared-with-default` source;
 - enabled persons are on Discord and none is `discord: admin`;
@@ -278,8 +289,8 @@ Every `mcp_servers` entry has the same shape: the profile's route on the gateway
 The routes are the chart's `config`, which the chart joins to lares's own values into the gateway's one config file: the gateway `default` on the port of `gateway.url` and the routes attached to it. The gateway's own settings and any other gateway, such as its UI's, are lares's. There is one route per tool server a profile holds, at `/mcp/<server>`, one per connector an enabled person holds, at its `path`, and the speech route if declared. Each MCP route:
 
 - signs the caller in: a tool server's route takes the key of each profile that reaches the server there (`apiKey`, strict) and no other, a person's key carrying their handle as `enduser_id`; a connector's runs Authentik's sign-in (`mcpAuthentication` with the `authentik` provider) and answers the metadata paths beside its path, a registration with the pre-registered `client_id`;
-- asks the policy gateway before every tool call, once the declaration names one: a tool server's route only, a connector's not yet (see [What the policy gateway is asked](#what-the-policy-gateway-is-asked));
-- lets through only its `tools`, one `mcpAuthorization` rule per entry: a name by itself, a trailing glob by its prefix, any other `*` and `?` as an anchored pattern; an entry with `[` is refused. A connector's route lets through only the persons holding it, by the token's `preferred_username`: anyone else Authentik signs in is refused at the gateway, before the call to the server;
+- asks the policy gateway before every tool call, once the declaration names one (see [What the policy gateway is asked](#what-the-policy-gateway-is-asked));
+- lets through only its `tools`, a connector's of every kind, one `mcpAuthorization` rule per entry: a name by itself, a trailing glob by its prefix, any other `*` and `?` as an anchored pattern; an entry with `[` is refused. A connector's route lets through only the persons holding it, by the token's `preferred_username`: anyone else Authentik signs in is refused at the gateway, before the call to the server;
 - attaches the server's `credential` from the file `/etc/agentgateway/credentials/<secret>/<key>`;
 - names the caller to a server in the cluster (a host under `.svc.cluster.local`) on every call: `X-Client-Id`, the route's name, and `X-Enduser-Id`, the key's `enduser_id` or the token's `preferred_username`. The gateway sets both after copying the caller's headers, so a value the caller sent is overwritten, and one with no person behind it is removed. A server outside the cluster, such as a vendor's hosted one, is told nobody;
 - keeps no session upstream (`statefulMode: stateless`): a session would keep the credential it started with past a renewal.
@@ -290,7 +301,7 @@ The chart's config file is a ConfigMap the gateway watches, so a changed route r
 
 ### What the policy gateway is asked
 
-Once `policy_gateway` is declared, every tool server's route carries `extAuthz`, between the sign-in and the tool list: the gateway asks the policy gateway first, so it may allow a call the route's tool list then refuses. The route asks:
+Once `policy_gateway` is declared, every tool server's and every connector's route carries `extAuthz`, between the sign-in and the tool list: the gateway asks the policy gateway first, so it may allow a call the route's tool list then refuses. On a connector's route it is asked before the route refuses a person Authentik signed in and the declaration does not name. The route asks:
 
 - only for a tool call (`condition: has(mcp.tool)`): `initialize`, `tools/list` and notifications ask nobody, and pass while the policy gateway is down;
 - with 2 seconds for the answer (`policies.http.requestTimeout`), and refuses the call it gets none for (`failureMode: deny`): the caller gets `403`;
@@ -302,16 +313,16 @@ This is where each of these arrives in Open Policy Agent's `input`, as the conta
 
 | What                 | Where in `input`                                             | Value                                                                   |
 | -------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| the person           | `attributes.metadataContext.filterMetadata.person.handle`    | the handle on the caller's key; the key `person` is missing altogether for a key that names nobody, the machines' |
-| the route            | `attributes.metadataContext.filterMetadata.call.route`       | the route's name, which is the tool server's                            |
-| the kind             | `attributes.metadataContext.filterMetadata.call.kind`        | the tool server's `access`: `read`, `write`, `request` or `memory`      |
+| the person           | `attributes.metadataContext.filterMetadata.person.handle`    | the handle on the caller's key, on a connector's route the token's `preferred_username`; the key `person` is missing altogether for a key that names nobody, the machines' |
+| the route            | `attributes.metadataContext.filterMetadata.call.route`       | the route's name, which is the tool server's or the connector's         |
+| the kind             | `attributes.metadataContext.filterMetadata.call.kind`        | `read`, `write`, `request` or `memory`: the tool server's `access`, on a connector's route the kind it declares for the called tool; `undeclared` for a tool the connector does not declare |
 | the tool             | `parsed_body.params.name`                                    | as the caller sent it                                                   |
 | its arguments        | `parsed_body.params.arguments`                               | the JSON object as sent                                                 |
 | the JSON-RPC `id`    | `parsed_body.id`                                             | a number or a string, as sent                                           |
 | the call's headers   | `attributes.request.http.headers`                            | `content-type` and nothing else                                         |
 | the body once more   | `attributes.request.http.body`                               | the whole call as one string: a mask for a large argument has to cover it too |
 
-The metadata is two keys, each one CEL expression of an object. `call` is made of literals and always arrives. `person` reads the key's `enduser_id`, and the gateway drops a key whose expression yields nothing: a rule that needs a person asks whether `person` is there.
+The metadata is two keys, each one CEL expression of an object. `call` always arrives: on a tool server's route it is made of literals, on a connector's the kind is chosen by the called tool's name (`mcp.tool.name in ["set_verdict"] ? "write" : … ? "read" : "undeclared"`), a tool of another kind than read by its exact name and a read by the rule of its entry. A tool the connector does not declare is of no kind a tool server knows, so a policy that allows the kinds it knows refuses it, whatever the route's tool list would do next. `person` reads the key's `enduser_id` or the token's `preferred_username`, and the gateway drops a key whose expression yields nothing: a rule that needs a person asks whether `person` is there.
 
 The trace is not in `input`. The gateway hands the call's trace context on with the question, and with `distributed_tracing` on, Open Policy Agent continues that trace: the decision line carries its `trace_id`.
 
@@ -359,7 +370,7 @@ The harness runs the schedules; its own cron ledger, incidents and overdue gauge
 
 The pod rolls when the use-case file changes, so startup is the only moment the set changes. A reconcile the harness does not answer is tried again every `RECONCILE_RETRY_SECONDS`; one it refuses (a schedule it cannot parse, a script job on a harness whose Jobs API does not take `script` yet) is logged, counted as `refused` and not tried again, since the declaration changes only with a new commit.
 
-The Jobs API takes no tool list and no model per job, so every managed job sees the cron surface (every read server in use and the memory servers the schedule use cases name) and runs on the harness's default model. The loader refuses an enabled schedule use case that would need more, one naming a writing server or pinning a model; and because a memory server on the cron surface reaches every job, it refuses an enabled schedule use case without `memory: true` beside one that names it.
+The Jobs API takes no tool list and no model per job, so every managed job sees the cron surface (every read server in use and the memory servers the schedule use cases name) and runs on the harness's default model. The loader refuses an enabled schedule use case that would need more, one naming a writing server or pinning a model (an event use case naming one likewise, `/v1/runs` taking no list per run); and because a memory server on the cron surface reaches every job, it refuses an enabled schedule use case without `memory: true` beside one that names it.
 
 ## Starting a use case from chat
 

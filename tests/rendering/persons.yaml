@@ -36,12 +36,13 @@ model_sources:
     account: per-person
     bound: subscription
 
-# The owner beside the machines and admin on Discord, a household member on
-# their own account, and one who is dormant and renders nothing.
+# The owner beside the machines and admin on Discord, who alone names the
+# writing server, a household member on their own account, and one who is
+# dormant and renders nothing.
 persons:
   - name: kim
     discord: admin
-    tools: [lares, lares-control, github]
+    tools: [lares, lares-control, github, lares-wiki]
     connectors: [claude-ai]
     model: owner-subscription
     keep_answers: true

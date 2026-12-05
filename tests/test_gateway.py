@@ -16,7 +16,8 @@ HTTP, where the declaration names OpenAI's own address, that echoes the key
 and the upload it got. The policy gateway is no stand-in: Open Policy Agent's
 Envoy image under the declared address, deciding by `policy.rego`, with its
 decision log on the console and following the trace of the call it is asked
-about. What it was asked is read from that log.
+about. What it was asked is read from that log, on a tool server's route and
+on the connector's.
 """
 
 from __future__ import annotations
@@ -465,6 +466,10 @@ def test_a_profiles_key_opens_the_routes_it_holds_and_no_other(gateway: Gateway)
     assert _initialize(gateway, "lares-memory", kim) == 401
     assert _initialize(gateway, "lares", lou) == 200
     assert _initialize(gateway, "lares-control", lou) == 401
+    # The writing server reaches only kim, who names it.
+    assert _initialize(gateway, "lares-wiki", kim) == 200
+    assert _initialize(gateway, "lares-wiki", lou) == 401
+    assert _initialize(gateway, "lares-wiki", machines) == 401
     assert _initialize(gateway, "lares", None) == 401
 
 
@@ -628,11 +633,19 @@ def test_a_connector_hands_out_authentiks_endpoints_and_its_one_client(gateway: 
     assert registered.json()["client_id"] == "claude-ai"
 
 
-def test_a_connector_serves_a_declared_person_every_tool(gateway: Gateway) -> None:
+def test_a_connector_serves_a_declared_person_the_tools_it_declares(gateway: Gateway) -> None:
+    """Its tools of every kind, and not the bridge's request tool, which it leaves out."""
     session = _connector(gateway, _token("kim"))
 
     assert session.initialize() == 200
-    assert len(session.tools()) == 6
+    assert session.tools() == [
+        "list_episodes",
+        "get_episode",
+        "query_timeseries",
+        "get_memory",
+        "update_wiki_page",
+        "set_verdict",
+    ]
     assert session.caller("set_verdict") == {
         "authorization": BRIDGE_KEY,
         "client": "claude-ai",
@@ -791,6 +804,89 @@ def test_a_call_nobody_stands_behind_names_its_route_and_kind_and_no_person(
     }
 
 
+def test_a_writing_servers_route_names_the_write_and_who_named_the_server(
+    gateway: Gateway,
+) -> None:
+    marker = uuid.uuid4().hex
+    session = _open(gateway, "lares-wiki", _value("kim-gateway-key"))
+
+    assert session.caller("update_wiki_page")["enduser"] == "kim"
+    session.call("update_wiki_page", marker=marker)
+
+    asked = _decision(gateway, marker)["input"]
+    assert asked["attributes"]["metadataContext"]["filterMetadata"] == {
+        "call": {"route": "lares-wiki", "kind": "write"},
+        "person": {"handle": "kim"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("tool", "kind"),
+    [
+        ("get_episode", "read"),
+        ("list_episodes", "read"),
+        ("get_memory", "memory"),
+        ("update_wiki_page", "write"),
+        ("set_verdict", "write"),
+    ],
+)
+def test_on_a_connectors_route_the_policy_gateway_is_asked_who_signed_in_and_the_tools_kind(
+    gateway: Gateway, tool: str, kind: str
+) -> None:
+    """The person is the token's `preferred_username`; the kind is the one the connector
+    declares for the called tool, a read by its name or its glob. The tool, its arguments and
+    the call's id arrive where they do on a tool server's route."""
+    marker = uuid.uuid4().hex
+    session = _connector(gateway, _token("kim"))
+    assert session.initialize() == 200
+
+    answer = session.call(tool, marker=marker)
+
+    assert json.loads(answer["result"]["content"][0]["text"])["enduser"] == "kim"
+    asked = _decision(gateway, marker)["input"]
+    assert asked["attributes"]["metadataContext"]["filterMetadata"] == {
+        "call": {"route": "claude-ai", "kind": kind},
+        "person": {"handle": "kim"},
+    }
+    assert asked["parsed_body"]["id"] == answer["id"]
+    assert asked["parsed_body"]["params"] == {"name": tool, "arguments": {"marker": marker}}
+
+
+def test_a_tool_a_connector_does_not_declare_is_of_no_kind_and_refused(gateway: Gateway) -> None:
+    """The bridge serves `request_knx_write` and the connector leaves it out: the policy
+    gateway is told no kind of the vocabulary and refuses, before the route's tool list
+    would. On its own server's route the same call, by the same person, is a request and
+    passes."""
+    marker = uuid.uuid4().hex
+    session = _connector(gateway, _token("kim"))
+    assert session.initialize() == 200
+
+    answer = session.call("request_knx_write", value=30, marker=marker)
+
+    assert answer["result"]["structuredContent"] == {"refused": "no rule allows this call"}
+    decision = _decision(gateway, marker)
+    assert decision["input"]["attributes"]["metadataContext"]["filterMetadata"] == {
+        "call": {"route": "claude-ai", "kind": "undeclared"},
+        "person": {"handle": "kim"},
+    }
+    own = _open(gateway, "lares-control", _value("kim-gateway-key"))
+    assert own.caller("request_knx_write")["enduser"] == "kim"
+
+
+def test_a_connectors_token_never_reaches_the_policy_gateway(gateway: Gateway) -> None:
+    marker, token = uuid.uuid4().hex, _token("kim")
+    session = _connector(gateway, token)
+    assert session.initialize() == 200
+
+    session.call("get_episode", marker=marker)
+
+    decision = _decision(gateway, marker)
+    assert decision["input"]["attributes"]["request"]["http"]["headers"] == {
+        "content-type": "application/json"
+    }
+    assert token not in json.dumps(decision)
+
+
 def test_the_callers_key_never_reaches_the_policy_gateway(gateway: Gateway) -> None:
     """Of the call's headers it is sent the content type alone, so its log holds no key."""
     marker, key = uuid.uuid4().hex, _value("kim-gateway-key")
@@ -835,16 +931,20 @@ def test_a_refusal_reaches_the_client_as_the_tools_answer_with_its_reason(
 
 
 def test_a_policy_gateway_that_does_not_answer_refuses_the_call(gateway: Gateway) -> None:
-    """Every tool call is refused while it is down; the handshake, a notification and the
-    listing, which never ask it, pass."""
+    """Every tool call is refused while it is down, on a tool server's route and on a
+    connector's; the handshake, a notification and the listing, which never ask it, pass."""
     key = _value("gateway-key")
     session = _open(gateway, "lares", key)
+    connector = _connector(gateway, _token("kim"))
+    assert connector.initialize() == 200
     _docker("stop", gateway.policy_gateway)
     try:
         refused = session.answer("get_episode")
 
         assert refused.status_code == 403
         assert "result" not in refused.text
+        assert connector.answer("get_episode").status_code == 403
+        assert "get_episode" in connector.tools()
         assert _initialize(gateway, "lares", key) == 200
         assert session.notify("notifications/initialized") == 202
         assert session.tools() == ["list_episodes", "get_episode", "query_timeseries"]

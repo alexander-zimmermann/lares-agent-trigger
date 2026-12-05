@@ -147,7 +147,7 @@ class Person(_Strict):
     # The default profile's bot routes the person's Discord messages to their
     # profile; `admin` also runs every slash command.
     discord: Literal[True, "admin"] | None = None
-    # A subset of the chat use case's tool servers.
+    # A subset of the chat use case's tool servers, and the writing servers the person names.
     tools: tuple[str, ...] = Field(min_length=1)
     # The connectors the person signs in to with their own MCP client.
     connectors: tuple[str, ...] = ()
@@ -299,17 +299,23 @@ def _check_connectors(path: Path, person: Person, declared: UseCaseFile) -> None
 
 
 def _check_tools(path: Path, person: Person, declared: UseCaseFile) -> None:
-    """Refuse a tool server the chat use case does not hold: the chat is the person's ceiling."""
+    """Refuse a tool server the chat use case does not hold, unless it writes.
+
+    The chat is the person's ceiling for what every chat may hold. A writing
+    server is on no use case's list, the chat's neither: it reaches only the
+    persons who name it.
+    """
     chat = chat_use_case(declared.use_cases)
     if chat is None:
         raise ValueError(
             f"{path}: person {person.name}: no enabled message use case; a person chats through it"
         )
+    writing = {name for name, server in declared.tool_servers.items() if server.access == "write"}
     for name in person.tools:
-        if name not in chat.tools:
+        if name not in chat.tools and name not in writing:
             raise ValueError(
-                f"{path}: person {person.name}: tools: {name} is not one of the {chat.name} "
-                f"use case's tools ({', '.join(chat.tools)})"
+                f"{path}: person {person.name}: tools: {name} is neither one of the {chat.name} "
+                f"use case's tools ({', '.join(chat.tools)}) nor a writing tool server"
             )
 
 
