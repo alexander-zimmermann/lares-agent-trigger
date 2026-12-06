@@ -69,6 +69,7 @@ from .use_cases import (
     ToolServer,
     UseCase,
     UseCaseFile,
+    harness_path,
     load_use_case_file,
 )
 
@@ -733,7 +734,7 @@ def _mcp_servers(gateway: Gateway, servers: Sequence[ToolServer]) -> dict[str, A
     """
     return {
         server.name: {
-            "url": f"{gateway.url.rstrip('/')}/mcp/{server.name}",
+            "url": f"{gateway.url.rstrip('/')}{harness_path(server.name)}",
             "headers": {"Authorization": f"Bearer ${{env:{gateway.key_env}}}"},
             "timeout": server.timeout_seconds,
             **(
@@ -866,7 +867,7 @@ def _route_config(route: _ServerRoute, policy_gateway: PolicyGateway | None) -> 
     kind = json.dumps(server.access)
     return {
         "name": server.name,
-        "matches": [{"path": {"exact": f"/mcp/{server.name}"}}],
+        "matches": [{"path": {"exact": harness_path(server.name)}}],
         "policies": {
             "apiKey": {"mode": "strict", "keys": [_api_key(key) for key in route.keys]},
             **_ext_authz(policy_gateway, server.name, kind, enduser),

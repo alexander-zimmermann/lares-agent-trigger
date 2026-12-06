@@ -350,7 +350,7 @@ class _Session:
     """One client on one route, as the harness holds it: one handshake, then its requests.
 
     It keeps the session id the gateway hands out, if it hands one out. `path`
-    is a connector's own; a tool server's route is `/mcp/<route>`.
+    is a connector's own; a tool server's route is `/harness/<route>`.
     """
 
     def __init__(
@@ -361,7 +361,7 @@ class _Session:
         headers: dict[str, str] | None = None,
         path: str | None = None,
     ) -> None:
-        self._url = f"{gateway.url}{path or f'/mcp/{route}'}"
+        self._url = f"{gateway.url}{path or f'/harness/{route}'}"
         self._headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",

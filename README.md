@@ -87,7 +87,7 @@ tool_servers:
     tools: [list_*, get_*, query_*, correlate_events, search_wiki]
 ```
 
-Every tool server is an HTTP endpoint behind a route of its own on one gateway, [agentgateway](https://agentgateway.dev): the bridge under each of its servers, and any other MCP server such as the official [GitHub MCP server](https://github.com/github/github-mcp-server). The harness calls the route with its profile's one gateway key, which opens the routes of the servers the profile holds and no other; the gateway serves the server's `tools` and nothing else, attaches the credential the server expects, and names the caller to a server in the cluster. The harness holds no server's credential. Both the harness and the gateway wait `timeout_seconds` for a call to return; the gateway would otherwise give up after its own 10 seconds. `tools` is the route's tool list and the harness's include list on top: names, and on a read server globs as well. A server of any other `access` names its tools, and the loader refuses a glob there, so a tool that is no read reaches its holder by its exact name only. `access` is where it may be granted, and the loader refuses an enabled use case or person that names a server it may not hold:
+Every tool server is an HTTP endpoint behind a route of its own on one gateway, [agentgateway](https://agentgateway.dev): the bridge under each of its servers, and any other MCP server such as the official [GitHub MCP server](https://github.com/github/github-mcp-server). The harness calls the route, at `/harness/<server>` on the gateway, with its profile's one gateway key, which opens the routes of the servers the profile holds and no other; the gateway serves the server's `tools` and nothing else, attaches the credential the server expects, and names the caller to a server in the cluster. The harness holds no server's credential. Both the harness and the gateway wait `timeout_seconds` for a call to return; the gateway would otherwise give up after its own 10 seconds. `tools` is the route's tool list and the harness's include list on top: names, and on a read server globs as well. A server of any other `access` names its tools, and the loader refuses a glob there, so a tool that is no read reaches its holder by its exact name only. `access` is where it may be granted, and the loader refuses an enabled use case or person that names a server it may not hold:
 
 | `access`  | Granted to                                                                         |
 | --------- | ---------------------------------------------------------------------------------- |
@@ -126,7 +126,7 @@ A connector is a person's own MCP client, such as the claude.ai connector, signe
 ```yaml
 connectors:
   - name: claude-ai
-    path: /mcp                                               # where the client connects
+    path: /connector/lares                                   # where the client connects
     issuer: ${AUTHENTIK_URL}/application/o/claude-ai/ # the application's issuer; the gateway expands the variable
     client_id: claude-ai                                     # its pre-registered client, the tokens' audience
     url: http://lares-mcp-bridge.lares-mcp-bridge.svc.cluster.local:8080/mcp
@@ -147,7 +147,7 @@ A connector says what kind each of its tools is, so the policy gateway is told t
 
 A tool no tool server on that endpoint grants is of the kind the connector says.
 
-A person holds a connector by name (`connectors:` in [the persons](#the-persons)). A connector's name and path are a route's own: the loader refuses one named like a tool server or another connector, or on a path another route takes (`/mcp/<server>`, the speech route's).
+A person holds a connector by name (`connectors:` in [the persons](#the-persons)). A connector's name and path are a route's own: the loader refuses one named like a tool server or another connector, or on a path another route takes (`/harness/<server>`, the speech route's).
 
 Speech to text, if declared, is one more route of the gateway: OpenAI's transcriptions, for every enabled profile and each client named here:
 
@@ -309,7 +309,7 @@ Every `mcp_servers` entry has the same shape: the profile's route on the gateway
 
 ### The gateway's routes
 
-The routes are the chart's `config`, which the chart joins to lares's own values into the gateway's one config file: the gateway `default` on the port of `gateway.url` and the routes attached to it. The gateway's own settings and any other gateway, such as its UI's, are lares's. There is one route per tool server a profile holds, at `/mcp/<server>`, one per connector an enabled person holds, at its `path`, and the speech route if declared. Each MCP route:
+The routes are the chart's `config`, which the chart joins to lares's own values into the gateway's one config file: the gateway `default` on the port of `gateway.url` and the routes attached to it. The gateway's own settings and any other gateway, such as its UI's, are lares's. There is one route per tool server a profile holds, at `/harness/<server>`, one per connector an enabled person holds, at its `path`, and the speech route if declared. Each MCP route:
 
 - signs the caller in: a tool server's route takes the key of each profile that reaches the server there (`apiKey`, strict) and no other, a person's key carrying their handle as `enduser_id`; a connector's runs Authentik's sign-in (`mcpAuthentication` with the `authentik` provider) and answers the metadata paths beside its path, a registration with the pre-registered `client_id`;
 - asks the policy gateway before every tool call, once the declaration names one (see [What the policy gateway is asked](#what-the-policy-gateway-is-asked));

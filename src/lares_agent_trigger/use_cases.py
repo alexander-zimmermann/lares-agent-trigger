@@ -105,6 +105,11 @@ SPEECH_ROUTE = "speech"
 SPEECH_PATH = "/v1/audio/transcriptions"
 
 
+def harness_path(server: str) -> str:
+    """The path of a tool server's route: where the harness comes in, with its profile's key."""
+    return f"/harness/{server}"
+
+
 class _Strict(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -621,7 +626,7 @@ def _connectors(
     speech: Speech | None,
 ) -> dict[str, Connector]:
     """The connectors by name; each route keeps a name and a path of its own."""
-    routes = {f"/mcp/{name}": f"the route of tool server {name}" for name in servers}
+    routes = {harness_path(name): f"the route of tool server {name}" for name in servers}
     taken = {*servers}
     if speech is not None:
         routes[SPEECH_PATH] = "the speech route"

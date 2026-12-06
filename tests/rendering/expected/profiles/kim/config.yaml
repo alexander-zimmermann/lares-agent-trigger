@@ -62,7 +62,7 @@ hooks:
       timeout: 10
 mcp_servers:
   lares:
-    url: http://agentgateway.agents.svc.cluster.local:8080/mcp/lares
+    url: http://agentgateway.agents.svc.cluster.local:8080/harness/lares
     headers:
       Authorization: Bearer ${env:GATEWAY_KEY}
     timeout: 60
@@ -77,7 +77,7 @@ mcp_servers:
       resources: false
       prompts: false
   lares-control:
-    url: http://agentgateway.agents.svc.cluster.local:8080/mcp/lares-control
+    url: http://agentgateway.agents.svc.cluster.local:8080/harness/lares-control
     headers:
       Authorization: Bearer ${env:GATEWAY_KEY}
     timeout: 30
@@ -88,7 +88,7 @@ mcp_servers:
       resources: false
       prompts: false
   lares-wiki:
-    url: http://agentgateway.agents.svc.cluster.local:8080/mcp/lares-wiki
+    url: http://agentgateway.agents.svc.cluster.local:8080/harness/lares-wiki
     headers:
       Authorization: Bearer ${env:GATEWAY_KEY}
     timeout: 60
@@ -98,7 +98,7 @@ mcp_servers:
       resources: false
       prompts: false
   lares-knx-write:
-    url: http://agentgateway.agents.svc.cluster.local:8080/mcp/lares-knx-write
+    url: http://agentgateway.agents.svc.cluster.local:8080/harness/lares-knx-write
     headers:
       Authorization: Bearer ${env:GATEWAY_KEY}
     timeout: 30
@@ -110,7 +110,7 @@ mcp_servers:
       resources: false
       prompts: false
   github:
-    url: http://agentgateway.agents.svc.cluster.local:8080/mcp/github
+    url: http://agentgateway.agents.svc.cluster.local:8080/harness/github
     headers:
       Authorization: Bearer ${env:GATEWAY_KEY}
     timeout: 60

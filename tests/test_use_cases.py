@@ -992,10 +992,10 @@ def test_a_file_without_connectors_declares_none(tmp_path: Path) -> None:
 
 
 def test_a_connector_taking_a_tool_servers_route_is_refused(tmp_path: Path) -> None:
-    """Each route has its own name and path: a connector on `/mcp/lares` would shadow lares."""
-    broken = VALID.replace("    path: /mcp\n", "    path: /mcp/lares\n", 1)
+    """Each route has its own name and path: a connector on `/harness/lares` would shadow lares."""
+    broken = VALID.replace("    path: /mcp\n", "    path: /harness/lares\n", 1)
 
-    with pytest.raises(ValueError, match="connector claude-ai: path /mcp/lares is the route of"):
+    with pytest.raises(ValueError, match="claude-ai: path /harness/lares is the route of"):
         load_use_cases(_write(tmp_path, broken))
 
 
