@@ -83,7 +83,7 @@ hooks:
       timeout: 10
 mcp_servers:
   lares:
-    url: http://agentgateway.agents.svc.cluster.local:8080/mcp/lares
+    url: http://agentgateway.agents.svc.cluster.local:8080/harness/lares
     headers:
       Authorization: Bearer ${env:GATEWAY_KEY}
     timeout: 60
@@ -98,7 +98,7 @@ mcp_servers:
       resources: false
       prompts: false
   lares-memory:
-    url: http://agentgateway.agents.svc.cluster.local:8080/mcp/lares-memory
+    url: http://agentgateway.agents.svc.cluster.local:8080/harness/lares-memory
     headers:
       Authorization: Bearer ${env:GATEWAY_KEY}
     timeout: 30
