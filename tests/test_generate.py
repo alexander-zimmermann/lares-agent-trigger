@@ -132,7 +132,7 @@ def test_a_dormant_use_case_renders_nothing(tmp_path: Path) -> None:
     route is there for kim alone: once kim does not name it, nothing renders it."""
     text = USE_CASES.read_text(encoding="utf-8")
     without = text[: text.index("  - name: basalte-prose")]
-    unnamed = _PERSONS_TEXT.replace("github, lares-wiki]", "github]")
+    unnamed = _PERSONS_TEXT.replace("github, lares-wiki, ", "github, ")
 
     assert _render(tmp_path, without) == _render(tmp_path)
     assert "lares-wiki" not in _config(tmp_path)["mcp_servers"]
@@ -227,8 +227,11 @@ def test_the_rendered_discord_keys_join_the_settings_own_blocks(tmp_path: Path) 
 def test_without_a_discord_person_the_default_profile_renders_as_without_persons(
     tmp_path: Path,
 ) -> None:
-    without_discord = _PERSONS_TEXT.replace("    discord: admin\n", "").replace(
-        "    discord: true\n", ""
+    # Off Discord nobody may name the server that demands a card.
+    without_discord = (
+        _PERSONS_TEXT.replace("    discord: admin\n", "")
+        .replace("    discord: true\n", "")
+        .replace(", lares-knx-write]", "]")
     )
 
     assert (
@@ -274,6 +277,47 @@ def test_a_surface_without_a_use_case_sees_no_tool_server(tmp_path: Path) -> Non
     )
     only_control_toolsets = _config(tmp_path, only_control, NO_PERSONS)["platform_toolsets"]
     assert only_control_toolsets["cron"] == ["hermes-cron", "no_mcp"]
+
+
+def _profile(tmp_path: Path, handle: str, persons: str | None = None) -> dict[str, Any]:
+    loaded: dict[str, Any] = yaml.safe_load(_render(tmp_path, persons=persons).profiles[handle])
+    return loaded
+
+
+def test_a_server_that_demands_a_card_says_so_in_every_holding_profile(tmp_path: Path) -> None:
+    """Hermes's own word, and the option that makes every call ask; a server that demands no
+    card carries neither."""
+    for handle in ("kim", "lou"):
+        servers = _profile(tmp_path, handle)["mcp_servers"]
+        assert servers["lares-knx-write"]["trust"] == "untrusted", handle
+        assert servers["lares-knx-write"]["approve_every_call"] is True, handle
+        assert "trust" not in servers["lares"], handle
+        assert "approve_every_call" not in servers["lares"], handle
+    assert "trust" not in _profile(tmp_path, "kim")["mcp_servers"]["lares-wiki"]
+
+
+def test_a_server_that_demands_a_card_is_on_discord_and_never_on_the_api_server(
+    tmp_path: Path,
+) -> None:
+    """The web chat comes in on the API server and shows no card."""
+    for handle in ("kim", "lou"):
+        toolsets = _profile(tmp_path, handle)["platform_toolsets"]
+        assert "lares-knx-write" in toolsets["discord"], handle
+        assert "lares-knx-write" not in toolsets["api_server"], handle
+    # The wiki's writing server demands none, and stays on both.
+    assert "lares-wiki" in _profile(tmp_path, "kim")["platform_toolsets"]["api_server"]
+
+
+def test_a_web_chat_left_without_a_server_sees_none(tmp_path: Path) -> None:
+    """lou holds the card's server alone: a list without a server name would hand the web
+    chat every server, the card's among them."""
+    only = _PERSONS_TEXT.replace(
+        "    tools: [lares, lares-knx-write]\n", "    tools: [lares-knx-write]\n"
+    )
+
+    toolsets = _profile(tmp_path, "lou", only)["platform_toolsets"]
+    assert toolsets["discord"] == ["hermes-discord", "lares-knx-write"]
+    assert toolsets["api_server"] == ["skills", "no_mcp"]
 
 
 def _gateway(tmp_path: Path, persons: str | None = None, use_cases: str | None = None) -> Any:
@@ -371,6 +415,34 @@ def test_naming_the_policy_gateway_adds_ext_authz_to_the_routes_and_nothing_else
     assert "extAuthz" in routes
     assert without.pop("routes.values.yaml") == _without_ext_authz(routes)
     assert without == named
+
+
+def test_a_rate_limit_counts_the_routes_tool_calls_and_nothing_else(tmp_path: Path) -> None:
+    """Under the condition that asks the policy gateway too: a handshake or a listing is no
+    call. The window refills whole, and each value of the argument has a bucket of its own.
+    The policy stands where the gateway applies it, after the question to the policy gateway;
+    that the gateway does is the container test's to show."""
+    routes = _routes(tmp_path)
+
+    assert routes["lares-knx-write"]["policies"]["localRateLimit"] == {
+        "conditional": [
+            {
+                "condition": "has(mcp.tool)",
+                "maxTokens": 3,
+                "tokensPerFill": 3,
+                "fillInterval": "1h",
+                "key": "mcp.tool.arguments.name",
+            }
+        ]
+    }
+    assert list(routes["lares-knx-write"]["policies"]) == [
+        "apiKey",
+        "extAuthz",
+        "localRateLimit",
+        "mcpAuthorization",
+        "backendAuth",
+    ]
+    assert "localRateLimit" not in routes["lares-wiki"]["policies"]
 
 
 def _asked(route: dict[str, Any]) -> dict[str, str]:

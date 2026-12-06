@@ -98,6 +98,27 @@ Every tool server is an HTTP endpoint behind a route of its own on one gateway, 
 
 A tool sits on one server only: the loader refuses a declaration where an entry of one server matches an entry of another on the same `url`, so `get_*` on the read server and `get_write_request` on the gate's request server cannot stand side by side — the read server then lists its `get_` tools by name. GitHub's `get_*` is GitHub's own. Two URLs are one endpoint when they differ only in how they are written: the case of scheme and host, a port that is the scheme's own, a trailing or doubled slash. Two names of one host stay two endpoints, so the servers and connectors on one endpoint name it by one host.
 
+A writing server may demand a card:
+
+```yaml
+  - name: lares-knx-write
+    # … as above
+    access: write
+    trust: untrusted            # Hermes's own word: every call of it stops on a card in Discord
+    tools: [write_knx]
+```
+
+With `trust: untrusted`, Hermes stops every call of the server before it leaves and asks the person in the same chat, showing the tool and its arguments. The generator writes the word into the server's entry of every profile that holds it, together with `approve_every_call: true`: each call gets a card of its own with Allow Once and Deny alone, which `/yolo` and `approvals.mode: off` do not skip. That option is [NousResearch/hermes-agent#148933](https://github.com/NousResearch/hermes-agent/pull/148933), which lares's Hermes image carries. Hermes shows the card in Discord and the web chat shows none, so such a server goes on a person's Discord surface only (see [The keys](#the-keys)). The loader refuses it for a person who is not on Discord, and refuses a connector that declares one of its tools: a connector's client shows no card either. `untrusted` is the one value, a server that says nothing demands no card, and the loader refuses the field on a server of any other `access`: those sit on surfaces where nobody could answer.
+
+A tool server may limit how often its tools are called:
+
+```yaml
+    rate_limits:
+      - {calls: 3, hours: 1, argument: name}   # three calls an hour per value of the argument `name`
+```
+
+`calls` in a window of `hours`, and each value of the argument `argument` of a call has a count of its own. The gateway counts on the server's route, in its memory (see [What a rate limit counts](#what-a-rate-limit-counts)). The loader refuses a limit that counts nothing, one without an `argument` or whose `argument` is not one name of the call's arguments, and a second limit on one server: the gateway applies one limit to a route's tool calls.
+
 The policy gateway is what the gateway asks before every tool call: [Open Policy Agent](https://www.openpolicyagent.org), answering Envoy's external authorization over gRPC at `address`. Once the file names it, every tool server's and every connector's route asks it and refuses the call it gets no answer for (see [What the policy gateway is asked](#what-the-policy-gateway-is-asked)); a file that names none renders the routes as they were before, byte for byte. The loader refuses an `address` that is not `host:port`.
 
 A connector is a person's own MCP client, such as the claude.ai connector, signed in through Authentik on a public path of the gateway:
@@ -121,7 +142,8 @@ A connector says what kind each of its tools is, so the policy gateway is told t
 
 - a glob under any kind but `read`, and a `tools` that is one list: `["*"]` says no kind;
 - an entry whose kind differs from the `access` of a tool server on the same endpoint that grants the tool, compared as two servers' entries are: `read: [get_*]` beside a memory server's `get_memory` is refused, and the connector then lists its `get_` tools by name. A tool that is no read is named on both sides, so no glob takes one along;
-- a tool the connector itself declares under two kinds.
+- a tool the connector itself declares under two kinds;
+- a tool of a tool server on the same endpoint that demands a card (`trust: untrusted`).
 
 A tool no tool server on that endpoint grants is of the kind the connector says.
 
@@ -199,6 +221,7 @@ The loader refuses the file at pre-commit and at startup when:
 - two persons share a handle, a handle is no Hermes profile name of lower-case letters, digits and `-` up to 32 characters (it names the profile's volumes too), it is one Hermes keeps (`hermes`, `test`, `tmp`, `root`, `sudo`), or it is `default`, which belongs to the machines;
 - an enabled person names a connector the use-case file does not declare;
 - an enabled person names a tool server that neither the chat use case holds nor writes, or no chat use case is enabled. A writing server (`access: write`) is on no use case's list: it reaches only the persons who name it, on a route that takes their keys alone;
+- an enabled person who is not on Discord names a tool server that demands a card (`trust: untrusted`): the web chat shows none;
 - an enabled person's source is not declared, has no `bound`, or names `anthropic` in any step: Hermes keeps that provider's login state in the default profile's credentials;
 - more than one enabled person runs on a `shared-with-default` source;
 - enabled persons are on Discord and none is `discord: admin`;
@@ -222,7 +245,7 @@ lares-agent-trigger generate \
 | Output             | What it holds                                                                                                     |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------- |
 | `config.yaml`      | the default profile's: `settings.yaml` as one mapping, then `model`, `fallback_providers` and `terminal` from its source and directory, then `platform_toolsets`, `hooks.outbound` and `mcp_servers`; with persons on Discord, their rights join the settings' `discord` block and their routes its `gateway` block |
-| `profiles/<handle>/config.yaml` | each enabled person's: `settings.yaml` as one mapping, then `model`, `fallback_providers` and `terminal` from their source and profile directory, then their tool servers on `discord` and `api_server`, Hermes's own `skills` toolset first on `api_server` (Discord's composite holds it already), the same hook, and their `mcp_servers` |
+| `profiles/<handle>/config.yaml` | each enabled person's: `settings.yaml` as one mapping, then `model`, `fallback_providers` and `terminal` from their source and profile directory, then their tool servers on `discord` and, but those that demand a card, on `api_server`, Hermes's own `skills` toolset first on `api_server` (Discord's composite holds it already), the same hook, and their `mcp_servers` |
 | `profiles/kustomization.yaml` | the ConfigMap `hermes-profiles`, one key per person's config, named by the handle |
 | `profiles/profiles.values.yaml` | an additional values file of Hermes's chart: per person a read-only subPath mount of their config, their `.env`, the persons' `SOUL.md`, `AGENTS.md` and `.no-bundled-skills` into `/opt/data/profiles/<handle>/`, and a container `agent-log-<handle>` that streams the profile's `logs/agent.log` for Loki, beside the default profile's `agent-log`; its image is the name `agent-log`, which lares's kustomization pins to the image every log container runs. Every plugin in the settings' `plugins.enabled` is the ConfigMap of its name, mounted read-only as `plugins/<name>/` in the default profile and in each person's: a person's message runs in their profile, and Hermes finds a plugin only under the active profile's home |
 | `env-template.yaml` | a patch of the harness's SealedSecret `hermes-credentials`: `default.env` and each person's `<handle>.env`, as templates of its sealed keys |
@@ -277,12 +300,12 @@ What each surface may hold follows how Hermes resolves its toolsets:
 | Surface      | Rendered list                                                     | Why                                                                                         |
 | ------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `discord`    | `hermes-discord` and the chat's servers; once persons are on Discord, none, and in each person's profile their own | without its composite the chat would lose memory and skills; the settings disable `discord`, which any explicit Discord list switches on |
-| `api_server` | the event use cases' servers; in a person's profile their own     | an event run reads, nothing else; a person's web chat holds what their Discord chat holds   |
+| `api_server` | the event use cases' servers; in a person's profile their own but those that demand a card | an event run reads, nothing else; a person's web chat holds what their Discord chat holds, except what stops on a card, which the web chat cannot show |
 | `cron`       | `hermes-cron`, every read server in use and the schedule use cases' memory servers | what every managed cron job sees, the Jobs API taking no list per job; never a writing server |
 
 A list that would name no server is `no_mcp`: Hermes reads a list without a server name as "every server".
 
-Every `mcp_servers` entry has the same shape: the profile's route on the gateway as `url`, `Authorization: Bearer ${env:GATEWAY_KEY}`, the `timeout`, and the server's `tools` as `include`, with resources and prompts off — the gateway serves tools only.
+Every `mcp_servers` entry has the same shape: the profile's route on the gateway as `url`, `Authorization: Bearer ${env:GATEWAY_KEY}`, the `timeout`, and the server's `tools` as `include`, with resources and prompts off — the gateway serves tools only. A server that demands a card carries `trust: untrusted` and `approve_every_call: true` beside them.
 
 ### The gateway's routes
 
@@ -290,6 +313,7 @@ The routes are the chart's `config`, which the chart joins to lares's own values
 
 - signs the caller in: a tool server's route takes the key of each profile that reaches the server there (`apiKey`, strict) and no other, a person's key carrying their handle as `enduser_id`; a connector's runs Authentik's sign-in (`mcpAuthentication` with the `authentik` provider) and answers the metadata paths beside its path, a registration with the pre-registered `client_id`;
 - asks the policy gateway before every tool call, once the declaration names one (see [What the policy gateway is asked](#what-the-policy-gateway-is-asked));
+- counts the tool calls the policy gateway allowed against the server's rate limit, if it declares one (see [What a rate limit counts](#what-a-rate-limit-counts));
 - lets through only its `tools`, a connector's of every kind, one `mcpAuthorization` rule per entry: a name by itself, a trailing glob by its prefix, any other `*` and `?` as an anchored pattern; an entry with `[` is refused. A connector's route lets through only the persons holding it, by the token's `preferred_username`: anyone else Authentik signs in is refused at the gateway, before the call to the server;
 - attaches the server's `credential` from the file `/etc/agentgateway/credentials/<secret>/<key>`;
 - names the caller to a server in the cluster (a host under `.svc.cluster.local`) on every call: `X-Client-Id`, the route's name, and `X-Enduser-Id`, the key's `enduser_id` or the token's `preferred_username`. The gateway sets both after copying the caller's headers, so a value the caller sent is overwritten, and one with no person behind it is removed. A server outside the cluster, such as a vendor's hosted one, is told nobody;
@@ -345,6 +369,37 @@ decision := {
 ```
 
 The test's policy, [`tests/policy.rego`](tests/policy.rego), decides from these fields and no other.
+
+### What a rate limit counts
+
+A tool server's `rate_limits` entry is `localRateLimit` on its route, after `extAuthz` and before the tool list. The bucket holds `calls` and is filled up whole every `hours`, not call by call as the oldest one ages out:
+
+```yaml
+localRateLimit:
+  conditional:
+    - condition: has(mcp.tool)
+      maxTokens: 3
+      tokensPerFill: 3
+      fillInterval: 1h
+      key: mcp.tool.arguments.name
+```
+
+This is what the container test shows of it (first proven with agentgateway v1.8.1):
+
+- it counts tool calls only. The limit stands under the condition that also asks the policy gateway: without one, the gateway counts every request of the route, and a limit of three refuses the listing after a handshake;
+- a call the policy gateway refused is not counted, the question comes first;
+- each value of `argument` has a count of its own, whoever calls: the fourth call on one name within the hour is refused while another name passes. The gateway reads the argument where it counts (`mcp.tool.arguments.<argument>`). A call without the argument has no count of its own: all such calls share one;
+- a call over the limit is answered by the gateway itself, not by the server: HTTP 200 and a result under the call's `id`, flagged as the tool's error, with the seconds until the count starts anew:
+
+  ```json
+  {"jsonrpc": "2.0", "id": 15, "result": {"content": [{"type": "text", "text": "rate limit exceeded (retry after 3599s; limit 3, remaining 0)"}], "isError": true}}
+  ```
+
+  It is no JSON-RPC error.
+
+Hermes counts a tool's error against the server (`tools/mcp/handlers.py` at v0.23.6): three in a row pause the server for that profile for a minute. A refusal of the policy gateway is a plain result and counts as none. The counts live in the gateway's memory: a restart starts them anew, and so did a change of the routes file in a run by hand, another route's change too.
+
+Of the entries under a condition the gateway applies the first that matches, so a route has one limit that counts tool calls alone. A total per hour and per day beside the limit per name wait for a gateway that applies more than one.
 
 ### The web chat's connections
 
@@ -760,7 +815,7 @@ Environment variables; every secret can arrive as a mounted file instead of a li
 
 ## Tests
 
-The generator is pure and tested apart: the declarations in `tests/rendering/` go in, and every rendered file must equal its expected file in `tests/rendering/expected/`; after a deliberate change, `UPDATE_RENDERING=1 uv run pytest tests/test_generate.py` rewrites them for review. The rendered routes also run as the harness runs them: agentgateway in a container with the rendered values, a real Open Policy Agent as the policy gateway, deciding by `tests/policy.rego` and read through its decision log, a stand-in bridge under the bridge's and GitHub's names, a stand-in Authentik, a stand-in OpenAI over plain HTTP, a stand-in OTLP receiver whose exports the test searches for `enduser.id`, and tokens the test signs itself.
+The generator is pure and tested apart: the declarations in `tests/rendering/` go in, and every rendered file must equal its expected file in `tests/rendering/expected/`; after a deliberate change, `UPDATE_RENDERING=1 uv run pytest tests/test_generate.py` rewrites them for review. The rendered routes also run as the harness runs them: agentgateway in a container with the rendered values, a real Open Policy Agent as the policy gateway, deciding by `tests/policy.rego` and read through its decision log, the rate limit of the server that declares one counted by the gateway itself, a stand-in bridge under the bridge's and GitHub's names, a stand-in Authentik, a stand-in OpenAI over plain HTTP, a stand-in OTLP receiver whose exports the test searches for `enduser.id`, and tokens the test signs itself.
 
 Everything else is tested at the service's edges: an episode event goes in on a real NATS container, a hook delivery or an API request over HTTP to the app in process, the rows land in a real TimescaleDB container and the spans in an in-memory exporter. The harness, Alertmanager, Discord, Wiki.js and GitHub are fakes over `respx` that keep each service's own rules, and the mail lands at an SMTP server in the test process.
 

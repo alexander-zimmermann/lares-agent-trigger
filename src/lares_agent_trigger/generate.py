@@ -20,6 +20,8 @@ This module keeps the rules the rendering follows:
   list without a server name hands the surface every server, so an empty one
   is the `no_mcp` sentinel; a list for Discord or cron starts with the
   platform's composite, the API server gets none;
+- a server that demands a card goes on a person's Discord surface only, never
+  on the API server's, where the web chat comes in and no card shows;
 - every value is sealed once: a variable's key is its name lower case and dashed, a
   person's own prefixed by the handle (their Discord id `<handle>-discord-user`),
   and the gateway reads each profile's key from the harness's SealedSecret, which
@@ -30,6 +32,8 @@ This module keeps the rules the rendering follows:
   connector's route asks it before a tool call and refuses the call it gets no
   answer for; a declaration that names none renders as it did before there
   was one;
+- a tool server's rate limit counts its route's tool calls only, after the policy gateway
+  allowed them, in the gateway's memory;
 - the policy gateway is told a call's kind: on a tool server's route the
   server's `access`, on a connector's the kind the connector declares for the
   called tool, and for a tool it does not declare none a rule could allow.
@@ -59,6 +63,7 @@ from .use_cases import (
     Credential,
     Gateway,
     PolicyGateway,
+    RateLimit,
     Speech,
     ToolAccess,
     ToolServer,
@@ -127,9 +132,10 @@ _OAUTH_PATHS = (
 )
 _CONNECTOR_SCOPES = ("openid", "profile", "email", "offline_access")
 
-# How a route asks the policy gateway: for a tool call only, never for a handshake or a
-# listing; with two seconds for the answer, the gateway's own default written out; and with
-# the call's body up to 1 MiB, under the 4 MiB Open Policy Agent receives.
+# What a route asks the policy gateway about, and what its rate limit counts: a tool call,
+# never a handshake or a listing. The policy gateway gets two seconds for the answer, the
+# gateway's own default written out, and the call's body up to 1 MiB, under the 4 MiB Open
+# Policy Agent receives.
 _TOOL_CALL = "has(mcp.tool)"
 _POLICY_TIMEOUT_SECONDS = 2
 _POLICY_BODY_BYTES = 1024 * 1024
@@ -487,12 +493,14 @@ def _person_config(
     """A person's profile: their source, their directory, and their tool servers.
 
     Discord keeps the harness's own Discord tools; the API server, where the
-    web chat comes in, holds the same servers and the harness's skill tools.
+    web chat comes in, holds the harness's skill tools and the same servers
+    but those that demand a card: the web chat shows none.
     """
+    without_a_card = [server for server in held if not server.demands_a_card]
     generated = {
         "platform_toolsets": {
             "discord": _surface("hermes-discord", held),
-            "api_server": _surface(_SKILLS_TOOLSET, held),
+            "api_server": _surface(_SKILLS_TOOLSET, without_a_card),
         },
         "hooks": _hooks(declared),
         "mcp_servers": _mcp_servers(declared.gateway, held),
@@ -504,8 +512,8 @@ def _person_config(
         f"{person.name}'s source",
         _profile(persons.source_of(person), _profile_directory(person.name)),
         f"Rendered from persons.yaml and use-cases.yaml: {person.name}'s tool servers on\n"
-        "# Discord and the API server, the web chat's skill tools, and the hook that\n"
-        "# reports every finished turn.",
+        "# Discord and, but those that demand a card, on the API server, the web chat's\n"
+        "# skill tools, and the hook that reports every finished turn.",
         generated,
     )
 
@@ -717,13 +725,20 @@ def _hooks(declared: UseCaseFile) -> dict[str, Any]:
 def _mcp_servers(gateway: Gateway, servers: Sequence[ToolServer]) -> dict[str, Any]:
     """Each server as its gateway route, named like the server, under the profile's gateway key.
 
-    The gateway serves tools only, so the harness asks for no resources or prompts.
+    The gateway serves tools only, so the harness asks for no resources or
+    prompts. A server that demands a card says so in Hermes's own word, and
+    with the option under which every call asks on a card of its own, with
+    Allow Once and Deny alone: NousResearch/hermes-agent#148933, which
+    lares's image carries.
     """
     return {
         server.name: {
             "url": f"{gateway.url.rstrip('/')}/mcp/{server.name}",
             "headers": {"Authorization": f"Bearer ${{env:{gateway.key_env}}}"},
             "timeout": server.timeout_seconds,
+            **(
+                {"trust": server.trust, "approve_every_call": True} if server.demands_a_card else {}
+            ),
             "tools": {"include": list(server.tools), "resources": False, "prompts": False},
         }
         for server in servers
@@ -855,6 +870,7 @@ def _route_config(route: _ServerRoute, policy_gateway: PolicyGateway | None) -> 
         "policies": {
             "apiKey": {"mode": "strict", "keys": [_api_key(key) for key in route.keys]},
             **_ext_authz(policy_gateway, server.name, kind, enduser),
+            **_rate_limit(server.rate_limits),
             "mcpAuthorization": {"rules": [_tool_rule(pattern) for pattern in server.tools]},
             "backendAuth": _backend_auth(server.credential),
         },
@@ -897,6 +913,35 @@ def _ext_authz(
         "includeRequestBody": {"maxRequestBytes": _POLICY_BODY_BYTES},
     }
     return {"extAuthz": {"conditional": [question]}}
+
+
+def _rate_limit(limits: Sequence[RateLimit]) -> dict[str, Any]:
+    """A route's `localRateLimit` policy: how often its tools may be called. Nothing for a
+    server that declares no limit.
+
+    A limit without a condition counts every request of the route, a
+    handshake and a listing too, so each stands under the condition that it
+    is a tool call. Of the entries under a condition the gateway applies the
+    first that matches, which is why the loader takes one limit. The bucket
+    holds `calls` and refills whole every `hours`; each value of the
+    argument has a bucket of its own, and a call without the argument counts
+    in one all such calls share. The gateway applies the policy after
+    `extAuthz`, so a call the policy gateway refused is not counted, and
+    answers a call over the limit itself, as the tool's error.
+    """
+    if not limits:
+        return {}
+    entries = [
+        {
+            "condition": _TOOL_CALL,
+            "maxTokens": limit.calls,
+            "tokensPerFill": limit.calls,
+            "fillInterval": f"{limit.hours}h",
+            "key": f"mcp.tool.arguments.{limit.argument}",
+        }
+        for limit in limits
+    ]
+    return {"localRateLimit": {"conditional": entries}}
 
 
 def _kind_expression(connector: Connector) -> str:

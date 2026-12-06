@@ -284,6 +284,17 @@ class Credential(_Strict):
     header: str = Field(min_length=1)
 
 
+class RateLimit(_Strict):
+    """How often a route's tools may be called: `calls` in a window of `hours`, counted per
+    value of one argument of the call. The gateway keeps the counts in memory.
+    """
+
+    calls: int = Field(gt=0)
+    hours: int = Field(gt=0)
+    # One name of the call's arguments, which the gateway's expression reads as written.
+    argument: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
 class ToolServer(_Strict):
     """An MCP endpoint behind its gateway route: the bridge's and a vendor's alike.
 
@@ -294,7 +305,11 @@ class ToolServer(_Strict):
     any other access names its tools, so none reaches a holder by a glob.
     The gateway names the caller to a server in the cluster: the route, and
     the person behind the key; a server outside it, such as a vendor's
-    hosted one, gets the credential only.
+    hosted one, gets the credential only. A write server may say
+    `trust: untrusted`, Hermes's own word: every call of it stops on a card
+    in Discord, so its tools reach a person there and nowhere else, no
+    connector either. A server may carry one rate limit, which the gateway
+    counts on its route.
     """
 
     kind: Literal["http"]
@@ -303,6 +318,8 @@ class ToolServer(_Strict):
     credential: Credential
     timeout_seconds: int = Field(gt=0)
     access: ToolAccess
+    trust: Literal["untrusted"] | None = None
+    rate_limits: tuple[RateLimit, ...] = ()
     tools: tuple[str, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -313,6 +330,31 @@ class ToolServer(_Strict):
                     f"tool server {self.name}: tools: {entry} is a glob; only a read server "
                     f"takes one, a {self.access} server names its tools"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _the_gateway_applies_one_rate_limit(self) -> ToolServer:
+        # agentgateway counts tool calls alone only under a condition, and of the limits
+        # under a condition it applies the first (v1.8.1).
+        if len(self.rate_limits) > 1:
+            raise ValueError(
+                f"tool server {self.name}: rate_limits: the gateway applies one limit to a "
+                f"route's tool calls, not {len(self.rate_limits)}"
+            )
+        return self
+
+    @property
+    def demands_a_card(self) -> bool:
+        """True when Hermes stops every call of the server on a card."""
+        return self.trust is not None
+
+    @model_validator(mode="after")
+    def _only_a_write_server_demands_a_card(self) -> ToolServer:
+        if self.demands_a_card and self.access != "write":
+            raise ValueError(
+                f"tool server {self.name}: trust: only a write server demands a card, "
+                f"not a {self.access} server"
+            )
         return self
 
 
@@ -605,7 +647,8 @@ def _check_one_kind_per_tool(
     path: Path, connector: Connector, servers: Mapping[str, ToolServer]
 ) -> None:
     """Refuse a connector's tool of two kinds: within its own declaration, or against the
-    `access` of a tool server on the same endpoint that grants the tool.
+    `access` of a tool server on the same endpoint that grants the tool. Refuse as well a
+    tool whose server demands a card: a connector's client shows none.
 
     The policy gateway decides a tool by its name and is told its kind, so a
     tool is of one kind on every route that serves it. An entry is compared
@@ -623,14 +666,21 @@ def _check_one_kind_per_tool(
                     f"and {other} {other_kind}; a tool is of one kind"
                 )
         for server in servers.values():
-            if _endpoint(server.url) != _endpoint(connector.url) or server.access == kind:
+            if _endpoint(server.url) != _endpoint(connector.url):
                 continue
             for granted in server.tools:
-                if fnmatchcase(granted, entry) or fnmatchcase(entry, granted):
+                if not (fnmatchcase(granted, entry) or fnmatchcase(entry, granted)):
+                    continue
+                if server.access != kind:
                     raise ValueError(
                         f"{path}: connector {connector.name}: tools: {entry} is declared "
                         f"{kind}, and tool server {server.name} grants {granted} as "
                         f"{server.access}"
+                    )
+                if server.demands_a_card:
+                    raise ValueError(
+                        f"{path}: connector {connector.name}: tools: {entry} stops on a card "
+                        f"on tool server {server.name}, and a connector shows none"
                     )
 
 

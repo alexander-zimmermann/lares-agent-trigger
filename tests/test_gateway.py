@@ -17,13 +17,17 @@ and the upload it got. The policy gateway is no stand-in: Open Policy Agent's
 Envoy image under the declared address, deciding by `policy.rego`, with its
 decision log on the console and following the trace of the call it is asked
 about. What it was asked is read from that log, on a tool server's route and
-on the connector's.
+on the connector's. The rate limit is the gateway's own: the route of the
+server that declares one counts in the gateway's memory for as long as it
+runs, so each test of it calls names of its own, and one test alone calls
+without a name.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import time
 import uuid
@@ -470,6 +474,10 @@ def test_a_profiles_key_opens_the_routes_it_holds_and_no_other(gateway: Gateway)
     assert _initialize(gateway, "lares-wiki", kim) == 200
     assert _initialize(gateway, "lares-wiki", lou) == 401
     assert _initialize(gateway, "lares-wiki", machines) == 401
+    # The server that demands a card reaches kim and lou, who name it.
+    assert _initialize(gateway, "lares-knx-write", kim) == 200
+    assert _initialize(gateway, "lares-knx-write", lou) == 200
+    assert _initialize(gateway, "lares-knx-write", machines) == 401
     assert _initialize(gateway, "lares", None) == 401
 
 
@@ -979,3 +987,100 @@ def test_the_policy_gateway_decides_before_the_routes_tool_list(gateway: Gateway
 
     assert "result" not in answer
     assert _decision(gateway, marker)["result"] == {"allowed": True}
+
+
+LIMITED = "lares-knx-write"
+# What the gateway answers a call over the limit with.
+LIMIT_REACHED = r"rate limit exceeded \(retry after \d+s; limit 3, remaining 0\)"
+
+
+def _fresh_name() -> str:
+    """A name no other test calls: the gateway keeps a count per name while it runs."""
+    return f"Licht {uuid.uuid4().hex}"
+
+
+def _over_the_limit(answer: dict[str, Any]) -> bool:
+    """True for the gateway's own answer to a call over the limit, no other error of a tool."""
+    result = answer["result"]
+    text = result["content"][0]["text"]
+    return bool(result.get("isError")) and re.fullmatch(LIMIT_REACHED, text) is not None
+
+
+def test_the_fourth_call_on_one_name_within_the_hour_is_refused_while_another_name_passes(
+    gateway: Gateway,
+) -> None:
+    """The gateway reads the call's `name` argument where it counts: each name has a count of
+    its own, whoever calls. A key it could not read would leave one count for all names."""
+    kim = _open(gateway, LIMITED, _value("kim-gateway-key"))
+    lou = _open(gateway, LIMITED, _value("lou-gateway-key"))
+    name = _fresh_name()
+
+    first = [kim.call("write_knx", name=name, value=30) for _ in range(3)]
+    fourth = kim.call("write_knx", name=name, value=30)
+
+    assert [_over_the_limit(answer) for answer in first] == [False, False, False]
+    assert _over_the_limit(fourth)
+    assert _over_the_limit(lou.call("write_knx", name=name, value=30))
+    assert json.loads(first[0]["result"]["content"][0]["text"])["client"] == LIMITED
+    for other in (_fresh_name(), _fresh_name()):
+        assert not _over_the_limit(kim.call("write_knx", name=other, value=30))
+
+
+def test_a_call_the_policy_gateway_refused_is_not_counted(gateway: Gateway) -> None:
+    """The policy gateway is asked first: five refusals on a name leave its three calls."""
+    session = _open(gateway, LIMITED, _value("kim-gateway-key"))
+    name = _fresh_name()
+
+    refused = [session.call("write_knx", name=name, value=150) for _ in range(5)]
+    allowed = [session.call("write_knx", name=name, value=30) for _ in range(3)]
+
+    assert all("refused" in answer["result"]["structuredContent"] for answer in refused)
+    assert [_over_the_limit(answer) for answer in allowed] == [False, False, False]
+    assert _over_the_limit(session.call("write_knx", name=name, value=30))
+
+
+def test_a_handshake_and_a_listing_are_never_counted(gateway: Gateway) -> None:
+    """Only a tool call is: more handshakes, notifications and listings than the limit allows
+    calls all pass, where a limit without its condition would refuse the fourth request."""
+    key = _value("kim-gateway-key")
+
+    assert [_initialize(gateway, LIMITED, key) for _ in range(5)] == [200] * 5
+    session = _open(gateway, LIMITED, key)
+    assert [session.tools() for _ in range(5)] == [["write_knx"]] * 5
+    assert not _over_the_limit(session.call("write_knx", name=_fresh_name(), value=30))
+
+
+def test_a_reached_limit_reaches_the_client_as_the_tools_error(gateway: Gateway) -> None:
+    """HTTP 200 and a result under the call's id, flagged `isError`, with the seconds until
+    the count starts anew: the gateway's own answer, not the bridge's. It is no JSON-RPC
+    error, but a harness that counts a tool's errors counts this one."""
+    session = _open(gateway, LIMITED, _value("kim-gateway-key"))
+    name = _fresh_name()
+    for _ in range(3):
+        session.call("write_knx", name=name, value=30)
+
+    response = session.answer("write_knx", name=name, value=30)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/json"
+    assert response.headers["x-ratelimit-limit"] == "3"
+    assert response.headers["x-ratelimit-remaining"] == "0"
+    assert 0 < int(response.headers["x-ratelimit-reset"]) <= 3600
+    answer = response.json()
+    assert answer["id"] == json.loads(response.request.content)["id"]
+    assert "error" not in answer
+    assert answer["result"]["isError"] is True
+    (content,) = answer["result"]["content"]
+    assert content["type"] == "text"
+    assert re.fullmatch(LIMIT_REACHED, content["text"])
+
+
+def test_calls_without_the_counted_argument_share_one_count(gateway: Gateway) -> None:
+    """A call that names nothing has no count of its own: the fourth such call is refused,
+    and a call that names something still passes."""
+    session = _open(gateway, LIMITED, _value("kim-gateway-key"))
+
+    unnamed = [session.call("write_knx", value=30) for _ in range(4)]
+
+    assert [_over_the_limit(answer) for answer in unnamed] == [False, False, False, True]
+    assert not _over_the_limit(session.call("write_knx", name=_fresh_name(), value=30))

@@ -27,10 +27,11 @@ allowed if {
 
 out_of_range if arguments.value > 100
 
-# A write needs a person behind it.
+# A write needs a person behind it and, where it carries a value, one in range.
 allowed if {
 	call.kind == "write"
 	person
+	not out_of_range
 }
 
 default reason := "no rule allows this call"

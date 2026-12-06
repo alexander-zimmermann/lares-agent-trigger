@@ -299,11 +299,13 @@ def _check_connectors(path: Path, person: Person, declared: UseCaseFile) -> None
 
 
 def _check_tools(path: Path, person: Person, declared: UseCaseFile) -> None:
-    """Refuse a tool server the chat use case does not hold, unless it writes.
+    """Refuse a tool server the chat use case does not hold, unless it writes, and one that
+    demands a card where the person could not answer it.
 
     The chat is the person's ceiling for what every chat may hold. A writing
     server is on no use case's list, the chat's neither: it reaches only the
-    persons who name it.
+    persons who name it. Hermes shows a card in Discord and the web chat
+    shows none, so a server that demands one reaches only a person on Discord.
     """
     chat = chat_use_case(declared.use_cases)
     if chat is None:
@@ -316,6 +318,11 @@ def _check_tools(path: Path, person: Person, declared: UseCaseFile) -> None:
             raise ValueError(
                 f"{path}: person {person.name}: tools: {name} is neither one of the {chat.name} "
                 f"use case's tools ({', '.join(chat.tools)}) nor a writing tool server"
+            )
+        if declared.tool_servers[name].demands_a_card and person.discord is None:
+            raise ValueError(
+                f"{path}: person {person.name}: tools: {name} stops every call on a card in "
+                f"Discord, and {person.name} is not on Discord"
             )
 
 
