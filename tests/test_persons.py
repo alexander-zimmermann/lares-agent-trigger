@@ -11,8 +11,8 @@ import pytest
 from lares_agent_trigger.persons import PersonsFile, load_persons_file
 from lares_agent_trigger.use_cases import load_use_case_file
 
-# The messenger holds lares, lares-control and github; lares-wiki writes; claude-ai is the
-# connector.
+# The messenger holds lares, lares-control and github; lares-wiki and lares-knx-write write,
+# the second demanding a card; claude-ai is the connector.
 USE_CASES = Path(__file__).parent / "rendering" / "use-cases.yaml"
 
 VALID = """
@@ -352,6 +352,24 @@ def test_a_writing_server_nobody_declared_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="person kim: tools: wiki-write is neither one of"):
         _load(tmp_path, text)
+
+
+def test_a_server_that_demands_a_card_reaches_only_a_person_on_discord(tmp_path: Path) -> None:
+    """Hermes shows the card in Discord; the web chat shows none, so a person who only has
+    the web chat could never answer one."""
+    on_discord = (VALID + PERSONS).replace(
+        "    tools: [lares]\n    model: free-account\n    enabled:",
+        "    tools: [lares, lares-knx-write]\n    model: free-account\n    enabled:",
+    )
+    web_chat_only = on_discord.replace("    discord: true\n", "")
+
+    assert "lares-knx-write" in _load(tmp_path, on_discord).persons["lou"].tools
+    with pytest.raises(
+        ValueError,
+        match="person lou: tools: lares-knx-write stops every call on a card in Discord, "
+        "and lou is not on Discord",
+    ):
+        _load(tmp_path, web_chat_only)
 
 
 def test_persons_without_a_chat_are_refused(tmp_path: Path) -> None:

@@ -25,6 +25,7 @@ TOOLS = (
     "request_knx_write",
     "get_memory",
     "update_wiki_page",
+    "write_knx",
     "set_verdict",
 )
 

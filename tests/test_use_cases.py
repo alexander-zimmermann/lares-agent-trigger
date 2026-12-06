@@ -327,6 +327,120 @@ def test_every_field_of_a_tool_server_and_the_ledger_hook(tmp_path: Path) -> Non
     assert declared.use_cases == load_use_cases(_write(tmp_path, VALID))
 
 
+# The writing server as one that stops every call on a card.
+_CARD = VALID.replace(
+    "    access: write\n    tools: [update_wiki_page]\n",
+    "    access: write\n    trust: untrusted\n    tools: [update_wiki_page]\n",
+)
+
+
+# The same, on a connector that leaves the card's tool out.
+_CARD_ALONE = _CARD.replace(
+    "      write: [update_wiki_page, set_verdict]\n", "      write: [set_verdict]\n"
+)
+
+
+def test_a_writing_server_may_demand_a_card(tmp_path: Path) -> None:
+    """`trust: untrusted` is Hermes's own word; a server that does not say it demands none."""
+    servers = load_use_case_file(_write(tmp_path, _CARD_ALONE)).tool_servers
+
+    assert servers["lares-wiki"].trust == "untrusted"
+    assert servers["lares"].trust is None
+
+
+@pytest.mark.parametrize(
+    ("server", "access"),
+    [("lares", "read"), ("lares-control", "request"), ("lares-memory", "memory")],
+)
+def test_only_a_writing_server_demands_a_card(tmp_path: Path, server: str, access: str) -> None:
+    """A card stops a write. A server of any other access sits on surfaces that show none:
+    the API server, where the web chat and every event run come in, and cron."""
+    broken = VALID.replace(
+        f"    access: {access}\n", f"    access: {access}\n    trust: untrusted\n"
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=f"tool server {server}: trust: only a write server demands a card, "
+        f"not a {access} server",
+    ):
+        load_use_cases(_write(tmp_path, broken))
+
+
+def test_a_trust_that_is_not_hermes_word_for_a_card_is_refused(tmp_path: Path) -> None:
+    """`full` is what Hermes takes a server for that says nothing: there is one way to write it."""
+    broken = _CARD_ALONE.replace("    trust: untrusted\n", "    trust: full\n")
+
+    with pytest.raises(ValueError, match="trust"):
+        load_use_cases(_write(tmp_path, broken))
+
+
+def test_a_connector_never_serves_the_tool_of_a_server_that_demands_a_card(tmp_path: Path) -> None:
+    """A connector's client shows no card: on its route the call would reach the server
+    unasked. VALID's connector declares `update_wiki_page`, as a write like the server."""
+    with pytest.raises(
+        ValueError,
+        match="connector claude-ai: tools: update_wiki_page stops on a card on tool server "
+        "lares-wiki, and a connector shows none",
+    ):
+        load_use_cases(_write(tmp_path, _CARD))
+
+
+def _limited(limits: str) -> str:
+    """The declaration with these rate limits on its wiki server."""
+    return VALID.replace(
+        "    access: write\n    tools: [update_wiki_page]\n",
+        f"    access: write\n    rate_limits: {limits}\n    tools: [update_wiki_page]\n",
+    )
+
+
+def test_every_field_of_a_rate_limit(tmp_path: Path) -> None:
+    """So many calls in so many hours, counted per value of an argument. A server that
+    declares none is not limited."""
+    per_name = "[{calls: 3, hours: 1, argument: name}]"
+    servers = load_use_case_file(_write(tmp_path, _limited(per_name))).tool_servers
+    (limit,) = servers["lares-wiki"].rate_limits
+
+    assert (limit.calls, limit.hours, limit.argument) == (3, 1, "name")
+    assert servers["lares"].rate_limits == ()
+
+
+def test_a_second_rate_limit_is_refused_until_the_gateway_applies_more_than_one(
+    tmp_path: Path,
+) -> None:
+    """The gateway counts tool calls alone only under a condition, and of the limits under a
+    condition it applies the first: a second one would be declared and never count."""
+    two = "[{calls: 3, hours: 1, argument: name}, {calls: 20, hours: 24, argument: name}]"
+
+    with pytest.raises(
+        ValueError,
+        match="tool server lares-wiki: rate_limits: the gateway applies one limit to a "
+        "route's tool calls, not 2",
+    ):
+        load_use_cases(_write(tmp_path, _limited(two)))
+
+
+@pytest.mark.parametrize(
+    "limit",
+    [
+        "{calls: 0, hours: 1, argument: name}",
+        "{calls: 3, hours: 0, argument: name}",
+        "{calls: 3, argument: name}",
+        "{calls: 3, hours: 1}",
+        "{calls: 3, hours: 1, argument: params.name}",
+        '{calls: 3, hours: 1, argument: "name) || true"}',
+        '{calls: 3, hours: 1, argument: ""}',
+    ],
+)
+def test_a_rate_limit_that_counts_nothing_or_names_no_argument_is_refused(
+    tmp_path: Path, limit: str
+) -> None:
+    """An argument is one name of the call's arguments: it goes into the gateway's expression
+    as it is written."""
+    with pytest.raises(ValueError, match="rate_limits"):
+        load_use_cases(_write(tmp_path, _limited(f"[{limit}]")))
+
+
 def test_an_enabled_use_case_names_only_declared_tool_servers(tmp_path: Path) -> None:
     broken = VALID.replace("    tools: [lares]\n", "    tools: [lares, cluster]\n", 1)
 

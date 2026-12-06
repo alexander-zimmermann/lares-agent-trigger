@@ -1,9 +1,10 @@
 # Every surface once: a chat with a request server and GitHub's reads, an
 # event, a schedule that reads and keeps its memory through the cron surface,
-# a dormant schedule naming a writing server no other use case may hold, the
-# policy gateway every route asks, a connector a person signs in to, serving
-# tools of three kinds and leaving the request tools out, and speech to text
-# with a client besides the profiles.
+# a dormant schedule naming a writing server no other use case may hold, a
+# writing server that stops every call on a card and limits them per name,
+# the policy gateway every route asks, a connector a person signs in to,
+# serving tools of three kinds and leaving the request tools and the card's
+# out, and speech to text with a client besides the profiles.
 
 ledger_hook:
   trigger_url: http://lares-agent-trigger.agents.svc.cluster.local:8080
@@ -49,6 +50,17 @@ tool_servers:
     timeout_seconds: 60
     access: write
     tools: [update_wiki_page]
+
+  - name: lares-knx-write
+    kind: http
+    url: http://lares-mcp-bridge.lares-mcp-bridge.svc.cluster.local:8080/mcp
+    credential: {secret: agentgateway-keys, key: lares-mcp-bridge, header: Authorization}
+    timeout_seconds: 30
+    access: write
+    trust: untrusted
+    rate_limits:
+      - {calls: 3, hours: 1, argument: name}
+    tools: [write_knx]
 
   - name: github
     kind: http
