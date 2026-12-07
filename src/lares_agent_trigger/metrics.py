@@ -13,8 +13,9 @@ class Metrics:
 
         self.events = Counter(
             "agent_trigger_events_total",
-            "Episode events read off the stream, by event kind and what the filter made of them.",
-            ["kind", "outcome"],  # matched | unmatched | invalid
+            "Episode events read off the stream, by event kind and what the filter and the hidden "
+            "list made of them.",
+            ["kind", "outcome"],  # matched | unmatched | hidden | invalid
             registry=self.registry,
         )
         self.runs = Counter(
