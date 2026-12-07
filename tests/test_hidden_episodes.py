@@ -66,7 +66,12 @@ async def test_an_event_on_a_hidden_address_starts_no_run(
     assert not started.called
     assert discord.call_count == 0
     assert relay.messages == []
-    # Acknowledged: nothing brings the event back.
+    # Acknowledged: nothing brings the event back. The ack is a publish, so the server
+    # may take a moment to count it.
+    for _ in range(100):
+        if (await stream.consumer_info("EPISODE", "agent-trigger")).num_ack_pending == 0:
+            break
+        await asyncio.sleep(0.01)
     assert (await stream.consumer_info("EPISODE", "agent-trigger")).num_ack_pending == 0
     assert sample(metrics, "agent_trigger_events_total", kind="appeared", outcome="hidden") == 1.0
     assert sample(metrics, "agent_trigger_events_total", kind="appeared", outcome="matched") == 0.0
@@ -218,6 +223,25 @@ async def test_the_first_list_has_to_arrive(
     try:
         with pytest.raises(HiddenListError):
             await hidden.load()
+    finally:
+        await hidden.aclose()
+
+
+async def test_the_list_is_named_in_the_log_when_it_arrives_and_when_it_changes(
+    hidden_list: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One line at the start says the list was read; a read of the same list says nothing."""
+    hidden = HiddenList(_GATEWAY, timeout_seconds=1.0)
+    try:
+        with caplog.at_level(logging.INFO, logger="lares_agent_trigger"):
+            await hidden.load()
+            await hidden.refresh()
+            hidden_list.respond(json={"result": {}})
+            await hidden.refresh()
+        assert [record.getMessage() for record in caplog.records] == [
+            "hidden list: 1 group address",
+            "hidden list: 0 group addresses",
+        ]
     finally:
         await hidden.aclose()
 
