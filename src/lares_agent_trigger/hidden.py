@@ -45,7 +45,7 @@ class HiddenList:
             if policy_gateway is not None
             else None
         )
-        self._hidden: dict[str, str] = {}
+        self._hidden: dict[str, str] | None = None
 
     async def aclose(self) -> None:
         if self._client is not None:
@@ -70,6 +70,11 @@ class HiddenList:
                 "the policy gateway gave no hidden list: its answer is no map from address"
                 " to reason"
             )
+        # Once when the first list arrives and again when its size changes, not every interval.
+        if self._hidden is None or len(result) != len(self._hidden):
+            logger.info(
+                "hidden list: %d group address%s", len(result), "" if len(result) == 1 else "es"
+            )
         self._hidden = result
 
     async def refresh(self) -> None:
@@ -92,4 +97,4 @@ class HiddenList:
         is what the list holds. A room, a plane or a device is no address and
         is on no list.
         """
-        return self._hidden.get(measured_on)
+        return (self._hidden or {}).get(measured_on)

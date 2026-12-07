@@ -222,6 +222,25 @@ async def test_the_first_list_has_to_arrive(
         await hidden.aclose()
 
 
+async def test_the_list_is_named_in_the_log_when_it_arrives_and_when_it_changes(
+    hidden_list: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One line at the start says the list was read; a minute's read of the same list says nothing."""
+    hidden = HiddenList(_GATEWAY, timeout_seconds=1.0)
+    try:
+        with caplog.at_level(logging.INFO, logger="lares_agent_trigger"):
+            await hidden.load()
+            await hidden.refresh()
+            hidden_list.respond(json={"result": {}})
+            await hidden.refresh()
+        assert [record.getMessage() for record in caplog.records] == [
+            "hidden list: 1 group address",
+            "hidden list: 0 group addresses",
+        ]
+    finally:
+        await hidden.aclose()
+
+
 async def test_only_the_address_itself_is_on_the_list(hidden_list: Any) -> None:
     """A channel episode is measured on a bare group address; nothing else is one."""
     hidden = HiddenList(_GATEWAY, timeout_seconds=1.0)

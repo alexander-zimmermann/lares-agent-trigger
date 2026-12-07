@@ -506,7 +506,7 @@ So the trigger starts no run there. It reads the hidden list, a map from address
 - **An event** a use case wants, on an episode measured on a channel whose address is on the list, gets no ledger row, no run and no delivery. It is counted as `agent_trigger_events_total{outcome="hidden"}` and logged once, with the episode, the address and the reason. The message is acknowledged. A row a stopped pod left `running` for that event, from before the address was hidden, is closed and reported like any interrupted run.
 - **A request from the chat** on such an episode is refused `403` with the reason, before a row is claimed.
 - **What is on the list** is a group address, and a channel episode names its channel by exactly that. An episode on a room, a plane or a device names no address and runs as before.
-- **Without its first list the trigger does not start.** A later read that fails keeps the last list and logs a warning. The policy gateway publishes the list only while it holds its catalog: an answer without `result` is a failed read, an empty `result` says that nothing is hidden.
+- **Without its first list the trigger does not start.** The first list is logged with its size (`hidden list: 98 group addresses`), and again when the size changes. A later read that fails keeps the last list and logs a warning. The policy gateway publishes the list only while it holds its catalog: an answer without `result` is a failed read, an empty `result` says that nothing is hidden.
 
 A file that declares no `policy_gateway` hides nothing.
 
