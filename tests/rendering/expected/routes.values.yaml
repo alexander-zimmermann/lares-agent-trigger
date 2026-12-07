@@ -340,16 +340,16 @@ config:
                       set:
                         X-Client-Id: '"github"'
                         X-Enduser-Id: apiKey.enduser_id
-    - name: claude-ai
+    - name: claude-ai-lares
       matches:
         - path:
-            exact: /mcp
+            exact: /connector/lares
         - path:
-            exact: /.well-known/oauth-protected-resource/mcp
+            exact: /.well-known/oauth-protected-resource/connector/lares
         - path:
-            exact: /.well-known/oauth-authorization-server/mcp
+            exact: /.well-known/oauth-authorization-server/connector/lares
         - path:
-            exact: /.well-known/oauth-authorization-server/mcp/client-registration
+            exact: /.well-known/oauth-authorization-server/connector/lares/client-registration
       policies:
         mcpAuthentication:
           issuer: ${AUTHENTIK_URL}/application/o/claude-ai/
@@ -376,11 +376,7 @@ config:
               protocol:
                 grpc:
                   metadata:
-                    call: '{"route": "claude-ai", "kind": mcp.tool.name in ["get_memory"] ? "memory" :
-                      mcp.tool.name in ["update_wiki_page", "set_verdict"] ? "write" : (mcp.tool.name.startsWith("list_")
-                      || mcp.tool.name == "get_current_knx" || mcp.tool.name == "get_episode" || mcp.tool.name.startsWith("query_")
-                      || mcp.tool.name == "correlate_events" || mcp.tool.name == "search_wiki") ? "read"
-                      : "undeclared"}'
+                    call: '{"route": "claude-ai-lares", "kind": "read"}'
                     person: '{"handle": jwt.preferred_username}'
               failureMode: deny
               includeRequestHeaders:
@@ -395,9 +391,6 @@ config:
             - mcp.tool.name.startsWith("query_")
             - mcp.tool.name == "correlate_events"
             - mcp.tool.name == "search_wiki"
-            - mcp.tool.name == "get_memory"
-            - mcp.tool.name == "update_wiki_page"
-            - mcp.tool.name == "set_verdict"
         backendAuth:
           key:
             value:
@@ -406,7 +399,7 @@ config:
         - mcp:
             statefulMode: stateless
             targets:
-              - name: claude-ai
+              - name: claude-ai-lares
                 mcp:
                   host: http://lares-mcp-bridge.lares-mcp-bridge.svc.cluster.local:8080/mcp
                 policies:
@@ -415,7 +408,76 @@ config:
                   transformations:
                     request:
                       set:
-                        X-Client-Id: '"claude-ai"'
+                        X-Client-Id: '"claude-ai-lares"'
+                        X-Enduser-Id: jwt.preferred_username
+          policies:
+            authorization:
+              rules:
+                - jwt.preferred_username in ["kim", "lou"]
+    - name: claude-ai-lares-wiki
+      matches:
+        - path:
+            exact: /connector/lares-wiki
+        - path:
+            exact: /.well-known/oauth-protected-resource/connector/lares-wiki
+        - path:
+            exact: /.well-known/oauth-authorization-server/connector/lares-wiki
+        - path:
+            exact: /.well-known/oauth-authorization-server/connector/lares-wiki/client-registration
+      policies:
+        mcpAuthentication:
+          issuer: ${AUTHENTIK_URL}/application/o/claude-ai/
+          audiences:
+            - claude-ai
+          provider:
+            authentik: {}
+          clientId: claude-ai
+          resourceMetadata:
+            scopesSupported:
+              - openid
+              - profile
+              - email
+              - offline_access
+            bearerMethodsSupported:
+              - header
+        extAuthz:
+          conditional:
+            - condition: has(mcp.tool)
+              host: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:9191
+              policies:
+                http:
+                  requestTimeout: 2s
+              protocol:
+                grpc:
+                  metadata:
+                    call: '{"route": "claude-ai-lares-wiki", "kind": "write"}'
+                    person: '{"handle": jwt.preferred_username}'
+              failureMode: deny
+              includeRequestHeaders:
+                - content-type
+              includeRequestBody:
+                maxRequestBytes: 1048576
+        mcpAuthorization:
+          rules:
+            - mcp.tool.name == "update_wiki_page"
+        backendAuth:
+          key:
+            value:
+              file: /etc/agentgateway/credentials/agentgateway-keys/lares-mcp-bridge
+      backends:
+        - mcp:
+            statefulMode: stateless
+            targets:
+              - name: claude-ai-lares-wiki
+                mcp:
+                  host: http://lares-mcp-bridge.lares-mcp-bridge.svc.cluster.local:8080/mcp
+                policies:
+                  http:
+                    requestTimeout: 60s
+                  transformations:
+                    request:
+                      set:
+                        X-Client-Id: '"claude-ai-lares-wiki"'
                         X-Enduser-Id: jwt.preferred_username
           policies:
             authorization:

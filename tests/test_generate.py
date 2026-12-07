@@ -355,12 +355,16 @@ def test_a_server_outside_the_cluster_is_told_nobody(tmp_path: Path) -> None:
 
 
 def test_the_gateway_waits_each_server_as_long_as_the_harness_does(tmp_path: Path) -> None:
-    """A tool server's `timeout_seconds` holds on its route too, a connector's and speech's on
-    their own."""
+    """A tool server's `timeout_seconds` holds on its route and on its connector's, speech's
+    on its own."""
     declared = load_use_case_file(USE_CASES)
     assert declared.speech is not None
-    limits = {name: server.timeout_seconds for name, server in declared.tool_servers.items()}
-    limits |= {name: connector.timeout_seconds for name, connector in declared.connectors.items()}
+    servers = declared.tool_servers
+    limits = {name: server.timeout_seconds for name, server in servers.items()}
+    limits |= {
+        name: servers[connector.server].timeout_seconds
+        for name, connector in declared.connectors.items()
+    }
     limits["speech"] = declared.speech.timeout_seconds
 
     for name, route in _routes(tmp_path).items():
@@ -452,42 +456,86 @@ def _asked(route: dict[str, Any]) -> dict[str, str]:
     return metadata
 
 
-def test_a_connectors_route_asks_the_policy_gateway_as_a_tool_servers_does(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("connector", "server"),
+    [("claude-ai-lares", "lares"), ("claude-ai-lares-wiki", "lares-wiki")],
+)
+def test_a_connectors_route_serves_what_its_tool_servers_route_serves(
+    tmp_path: Path, connector: str, server: str
 ) -> None:
-    """The same question after the sign-in and before the tool list; only who and what kind
-    differ, so the rest is the tool server's word for word."""
+    """The same tool list, credential, endpoint and timeout, and the same question to the
+    policy gateway after the sign-in and before the tool list: only the sign-in, the route's
+    name and where the person is read differ."""
     routes = _routes(tmp_path)
-    (connector,) = routes["claude-ai"]["policies"]["extAuthz"]["conditional"]
-    (server,) = routes["lares"]["policies"]["extAuthz"]["conditional"]
+    public, keyed = routes[connector], routes[server]
 
-    assert list(routes["claude-ai"]["policies"]) == [
+    assert list(public["policies"]) == [
         "mcpAuthentication",
         "extAuthz",
         "mcpAuthorization",
         "backendAuth",
     ]
-    assert {**connector, "protocol": None} == {**server, "protocol": None}
+    for policy in ("mcpAuthorization", "backendAuth"):
+        assert public["policies"][policy] == keyed["policies"][policy], policy
+    (asked,) = public["policies"]["extAuthz"]["conditional"]
+    (asked_keyed,) = keyed["policies"]["extAuthz"]["conditional"]
+    assert {**asked, "protocol": None} == {**asked_keyed, "protocol": None}
+    (target,) = public["backends"][0]["mcp"]["targets"]
+    (target_keyed,) = keyed["backends"][0]["mcp"]["targets"]
+    assert target["mcp"] == target_keyed["mcp"]
+    assert target["policies"]["http"] == target_keyed["policies"]["http"]
 
 
-def test_a_connector_of_named_tools_only_knows_no_read(tmp_path: Path) -> None:
-    """Without a read entry the kind is found by name alone, and any other tool has none."""
-    text = USE_CASES.read_text(encoding="utf-8")
-    start = text.index("      read: [list_*, get_current_knx")
-    only_named = text[:start] + text[text.index("      memory: [get_memory]") :]
-
-    asked = _asked(_routes(tmp_path, use_cases=only_named)["claude-ai"])
-    assert asked["call"] == (
-        '{"route": "claude-ai", "kind": '
-        'mcp.tool.name in ["get_memory"] ? "memory" : '
-        'mcp.tool.name in ["update_wiki_page", "set_verdict"] ? "write" : "undeclared"}'
+def test_a_connector_carries_its_tool_servers_rate_limit(tmp_path: Path) -> None:
+    """Where the tool server's route does: after the question to the policy gateway. The
+    gateway counts each route on its own."""
+    text = USE_CASES.read_text(encoding="utf-8").replace(
+        "    access: write\n    tools: [update_wiki_page]\n",
+        "    access: write\n    rate_limits:\n      - {calls: 5, hours: 2, argument: path}\n"
+        "    tools: [update_wiki_page]\n",
     )
+    routes = _routes(tmp_path, use_cases=text)
+
+    limit = routes["lares-wiki"]["policies"]["localRateLimit"]
+    assert limit["conditional"][0]["key"] == "mcp.tool.arguments.path"
+    assert routes["claude-ai-lares-wiki"]["policies"]["localRateLimit"] == limit
+    assert list(routes["claude-ai-lares-wiki"]["policies"]) == [
+        "mcpAuthentication",
+        "extAuthz",
+        "localRateLimit",
+        "mcpAuthorization",
+        "backendAuth",
+    ]
 
 
 def test_a_connector_nobody_signs_in_to_has_no_route(tmp_path: Path) -> None:
-    persons = _PERSONS_TEXT.replace("    connectors: [claude-ai]\n", "")
+    persons = _PERSONS_TEXT.replace(
+        "    connectors: [claude-ai-lares, claude-ai-lares-wiki]\n",
+        "    connectors: [claude-ai-lares]\n",
+    )
 
-    assert "claude-ai" not in _routes(tmp_path, persons)
+    assert "claude-ai-lares-wiki" in _routes(tmp_path)
+    assert "claude-ai-lares-wiki" not in _routes(tmp_path, persons)
+    assert "claude-ai-lares" in _routes(tmp_path, persons)
+
+
+def test_a_connector_serves_a_tool_server_no_profile_holds(tmp_path: Path) -> None:
+    """Nobody names lares-wiki in their `tools`, so the harness gets no route to it; the
+    connector's route stands, with the server's credential mounted for it."""
+    unnamed = _PERSONS_TEXT.replace("github, lares-wiki, ", "github, ")
+    text = USE_CASES.read_text(encoding="utf-8")
+    start = text.index("  - name: lares-wiki\n")
+    own = text[:start] + text[start:].replace(
+        "{secret: agentgateway-keys, key: lares-mcp-bridge,", "{secret: wiki-keys, key: writer,", 1
+    )
+    values = yaml.safe_load(_render(tmp_path, own, persons=unnamed).routes_values)
+    routes = {route["name"]: route for route in values["config"]["routes"]}
+
+    assert "lares-wiki" not in routes
+    assert routes["claude-ai-lares-wiki"]["policies"]["backendAuth"] == {
+        "key": {"value": {"file": "/etc/agentgateway/credentials/wiki-keys/writer"}}
+    }
+    assert _secret_items(values["extraVolumes"], "wiki-keys") == ["writer"]
 
 
 def test_speech_takes_every_profiles_key_and_each_clients_own(tmp_path: Path) -> None:

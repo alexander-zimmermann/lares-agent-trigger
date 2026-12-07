@@ -37,14 +37,15 @@ model_sources:
     bound: subscription
 
 # The owner beside the machines and admin on Discord, who alone names the wiki's
-# writing server, a household member on their own account, who names the one
-# that demands a card as the owner does, and one who is dormant and renders
+# writing server and signs in to both connectors, a household member on their
+# own account, who names the server that demands a card as the owner does and
+# signs in to the read connector alone, and one who is dormant and renders
 # nothing.
 persons:
   - name: kim
     discord: admin
     tools: [lares, lares-control, github, lares-wiki, lares-knx-write]
-    connectors: [claude-ai]
+    connectors: [claude-ai-lares, claude-ai-lares-wiki]
     model: owner-subscription
     keep_answers: true
     enabled: true
@@ -52,6 +53,7 @@ persons:
   - name: lou
     discord: true
     tools: [lares, lares-knx-write]
+    connectors: [claude-ai-lares]
     model: free-account
     enabled: true
 

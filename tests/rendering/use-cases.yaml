@@ -2,9 +2,9 @@
 # event, a schedule that reads and keeps its memory through the cron surface,
 # a dormant schedule naming a writing server no other use case may hold, a
 # writing server that stops every call on a card and limits them per name,
-# the policy gateway every route asks, a connector a person signs in to,
-# serving tools of three kinds and leaving the request tools and the card's
-# out, and speech to text with a client besides the profiles.
+# the policy gateway every route asks, two connectors on one Authentik
+# application, one on the read server and one on a writing server, and speech
+# to text with a client besides the profiles.
 
 ledger_hook:
   trigger_url: http://lares-agent-trigger.agents.svc.cluster.local:8080
@@ -75,17 +75,15 @@ tool_servers:
     tools: [get_*, list_*, search_*, issue_read, pull_request_read]
 
 connectors:
-  - name: claude-ai
-    path: /mcp
+  - name: claude-ai-lares
+    server: lares
     issuer: ${AUTHENTIK_URL}/application/o/claude-ai/
     client_id: claude-ai
-    url: http://lares-mcp-bridge.lares-mcp-bridge.svc.cluster.local:8080/mcp
-    credential: {secret: agentgateway-keys, key: lares-mcp-bridge, header: Authorization}
-    timeout_seconds: 60
-    tools:
-      read: [list_*, get_current_knx, get_episode, query_*, correlate_events, search_wiki]
-      memory: [get_memory]
-      write: [update_wiki_page, set_verdict]
+
+  - name: claude-ai-lares-wiki
+    server: lares-wiki
+    issuer: ${AUTHENTIK_URL}/application/o/claude-ai/
+    client_id: claude-ai
 
 speech:
   url: https://api.openai.com
