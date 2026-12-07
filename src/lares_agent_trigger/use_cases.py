@@ -68,8 +68,8 @@ CONSUMED_EVENT_SOURCES: frozenset[EventSource] = frozenset({"episode"})
 
 # Where a tool server may be granted: `read` anywhere, `write` only to the persons who
 # name it, `request` (a request a person approves) only to the chat, `memory` (a use
-# case's own memory) only to the use cases that keep one. A connector says the same of
-# each tool it serves: its kind.
+# case's own memory) only to the use cases that keep one. It is also the kind of every
+# tool of the server, on its own route and on its connector's.
 ToolAccess = Literal["read", "write", "request", "memory"]
 
 # What makes an entry of `tools` a glob, as fnmatch reads it.
@@ -107,9 +107,19 @@ SPEECH_ROUTE = "speech"
 SPEECH_PATH = "/v1/audio/transcriptions"
 
 
+# A tool server's name is one segment of its paths on the gateway, the keyed and the public.
+_PATH_SEGMENT = re.compile(r"[a-z0-9][a-z0-9-]*")
+
+
 def harness_path(server: str) -> str:
     """The path of a tool server's route: where the harness comes in, with its profile's key."""
     return f"/harness/{server}"
+
+
+def connector_path(server: str) -> str:
+    """The path of a tool server's connector: where a person's own client comes in, signed
+    in through Authentik. The one prefix the gateway's public address passes."""
+    return f"/connector/{server}"
 
 
 class _Strict(BaseModel):
@@ -316,7 +326,7 @@ class ToolServer(_Strict):
     `trust: untrusted`, Hermes's own word: every call of it stops on a card
     in Discord, so its tools reach a person there and nowhere else, no
     connector either. A server may carry one rate limit, which the gateway
-    counts on its route.
+    counts on its route, and on its connector's apart from that.
     """
 
     kind: Literal["http"]
@@ -328,6 +338,15 @@ class ToolServer(_Strict):
     trust: Literal["untrusted"] | None = None
     rate_limits: tuple[RateLimit, ...] = ()
     tools: tuple[str, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _name_is_one_path_segment(self) -> ToolServer:
+        if not _PATH_SEGMENT.fullmatch(self.name):
+            raise ValueError(
+                f"tool server {self.name}: the name is a segment of the server's paths on the "
+                "gateway, written in lower-case letters, digits and dashes"
+            )
+        return self
 
     @model_validator(mode="after")
     def _only_a_read_server_takes_a_glob(self) -> ToolServer:
@@ -368,43 +387,21 @@ class ToolServer(_Strict):
 class Connector(_Strict):
     """A person's own MCP client, signed in through Authentik on a public path of the gateway.
 
-    `issuer` is the Authentik application's issuer, a variable the gateway
-    expands at start where it differs per cluster; `client_id` is the
-    application's pre-registered client, the tokens' audience. The gateway
-    calls `url` with `credential`, waits `timeout_seconds` for a call to
-    return, and serves `tools` to the persons the person declaration names.
-
-    `tools` says what kind each tool is, in the words of a tool server's
-    `access`: the policy gateway is told the kind with every call, as on the
-    tool's own server's route. A read tool is a name or a `*`/`?` glob; a
-    tool of any other kind is named, so it reaches the connector by its
-    exact name only.
+    `server` is the tool server it serves: the gateway calls that server's
+    endpoint with its credential, waits its `timeout_seconds`, serves its
+    `tools` and tells the policy gateway its `access` as the kind of every
+    call, on the path `connector_path` gives the server. So a connector
+    serves what its server's route serves, to the persons the person
+    declaration names. `issuer` is the Authentik application's issuer, a
+    variable the gateway expands at start where it differs per cluster;
+    `client_id` is the application's pre-registered client, the tokens'
+    audience. Several connectors may name one application.
     """
 
     name: str = Field(min_length=1)
-    path: str = Field(pattern=r"^/")
+    server: str = Field(min_length=1)
     issuer: str = Field(min_length=1)
     client_id: str = Field(min_length=1)
-    url: EndpointUrl
-    credential: Credential
-    timeout_seconds: int = Field(gt=0)
-    tools: dict[ToolAccess, Annotated[tuple[str, ...], Field(min_length=1)]] = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def _only_a_read_tool_is_a_glob(self) -> Connector:
-        for kind, entries in self.tools.items():
-            for entry in entries:
-                if kind != "read" and _GLOB.search(entry):
-                    raise ValueError(
-                        f"connector {self.name}: tools: {kind}: {entry} is a glob; only read "
-                        f"tools take one, a {kind} tool is named"
-                    )
-        return self
-
-    @property
-    def served(self) -> tuple[str, ...]:
-        """Every entry of `tools`, whatever its kind, in file order."""
-        return tuple(entry for entries in self.tools.values() for entry in entries)
 
 
 class SealedKey(_Strict):
@@ -566,8 +563,8 @@ def load_use_case_file(path: Path) -> UseCaseFile:
 
     Every failure — missing file, unparsable YAML, a field the schema does not
     know, two entries of one name, two chats, a tool server an enabled use case
-    may not hold, a connector's tool of two kinds — is a ``ValueError`` naming
-    the file, so the startup log and the pre-commit hook say what to fix.
+    may not hold, a connector on a tool server that is not declared — is a
+    ``ValueError`` naming the file, so the startup log and the pre-commit hook say what to fix.
     """
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -631,68 +628,43 @@ def _connectors(
     servers: Mapping[str, ToolServer],
     speech: Speech | None,
 ) -> dict[str, Connector]:
-    """The connectors by name; each route keeps a name and a path of its own."""
-    routes = {harness_path(name): f"the route of tool server {name}" for name in servers}
+    """The connectors by name; each route keeps a name of its own, and each tool server one
+    connector.
+
+    A connector's path is its tool server's, so a second connector on one
+    server would take the first one's path. A server that demands a card has
+    none: a connector's client shows no card, and the call would reach the
+    server unasked.
+    """
     taken = {*servers}
     if speech is not None:
-        routes[SPEECH_PATH] = "the speech route"
         taken.add(SPEECH_ROUTE)
     connectors: dict[str, Connector] = {}
+    serving: dict[str, str] = {}
     for connector in declared:
         if connector.name in taken or connector.name in connectors:
             raise ValueError(
                 f"{path}: connector {connector.name}: the name is already that of another route"
             )
-        if connector.path in routes:
+        server = servers.get(connector.server)
+        if server is None:
             raise ValueError(
-                f"{path}: connector {connector.name}: path {connector.path} is "
-                f"{routes[connector.path]}"
+                f"{path}: connector {connector.name}: server: no tool server named "
+                f"{connector.server}"
             )
-        routes[connector.path] = f"the path of connector {connector.name}"
-        _check_one_kind_per_tool(path, connector, servers)
+        if server.demands_a_card:
+            raise ValueError(
+                f"{path}: connector {connector.name}: server: {server.name} stops every call "
+                "on a card, and a connector shows none"
+            )
+        if server.name in serving:
+            raise ValueError(
+                f"{path}: connector {connector.name}: server: connector {serving[server.name]} "
+                f"already serves {server.name}, on {connector_path(server.name)}"
+            )
+        serving[server.name] = connector.name
         connectors[connector.name] = connector
     return connectors
-
-
-def _check_one_kind_per_tool(
-    path: Path, connector: Connector, servers: Mapping[str, ToolServer]
-) -> None:
-    """Refuse a connector's tool of two kinds: within its own declaration, or against the
-    `access` of a tool server on the same endpoint that grants the tool. Refuse as well a
-    tool whose server demands a card: a connector's client shows none.
-
-    The policy gateway decides a tool by its name and is told its kind, so a
-    tool is of one kind on every route that serves it. An entry is compared
-    as `_check_one_server_per_tool` compares two servers': read as a name,
-    it must match no entry of another kind. Only read entries are globs, on
-    a connector and on a tool server, so every pair compared here holds a
-    name: no glob hands the connector a tool that is no read.
-    """
-    declared = [(kind, entry) for kind, entries in connector.tools.items() for entry in entries]
-    for kind, entry in declared:
-        for other_kind, other in declared:
-            if other_kind != kind and fnmatchcase(other, entry):
-                raise ValueError(
-                    f"{path}: connector {connector.name}: tools: {entry} is declared {kind} "
-                    f"and {other} {other_kind}; a tool is of one kind"
-                )
-        for server in servers.values():
-            if _endpoint(server.url) != _endpoint(connector.url):
-                continue
-            for granted in server.tools:
-                if not (fnmatchcase(granted, entry) or fnmatchcase(entry, granted)):
-                    continue
-                if server.access != kind:
-                    raise ValueError(
-                        f"{path}: connector {connector.name}: tools: {entry} is declared "
-                        f"{kind}, and tool server {server.name} grants {granted} as "
-                        f"{server.access}"
-                    )
-                if server.demands_a_card:
-                    raise ValueError(
-                        f"{path}: connector {connector.name}: tools: {entry} stops on a card "
-                        f"on tool server {server.name}, and a connector shows none"
-                    )
 
 
 def _check_speech_names(

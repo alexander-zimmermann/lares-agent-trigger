@@ -68,17 +68,9 @@ tool_servers:
 
 connectors:
   - name: claude-ai
-    path: /mcp
+    server: lares
     issuer: ${AUTHENTIK_URL}/application/o/claude-ai/
     client_id: claude-ai
-    url: http://lares-mcp-bridge.lares-mcp-bridge.svc.cluster.local:8080/mcp
-    credential: {secret: agentgateway-keys, key: lares-mcp-bridge, header: Authorization}
-    timeout_seconds: 60
-    tools:
-      read: [list_*, get_episode, query_*]
-      request: [request_knx_write]
-      memory: [get_memory, append_memory]
-      write: [update_wiki_page, set_verdict]
 
 speech:
   url: https://api.openai.com
@@ -334,15 +326,9 @@ _CARD = VALID.replace(
 )
 
 
-# The same, on a connector that leaves the card's tool out.
-_CARD_ALONE = _CARD.replace(
-    "      write: [update_wiki_page, set_verdict]\n", "      write: [set_verdict]\n"
-)
-
-
 def test_a_writing_server_may_demand_a_card(tmp_path: Path) -> None:
     """`trust: untrusted` is Hermes's own word; a server that does not say it demands none."""
-    servers = load_use_case_file(_write(tmp_path, _CARD_ALONE)).tool_servers
+    servers = load_use_case_file(_write(tmp_path, _CARD)).tool_servers
 
     assert servers["lares-wiki"].trust == "untrusted"
     assert servers["lares"].trust is None
@@ -369,21 +355,23 @@ def test_only_a_writing_server_demands_a_card(tmp_path: Path, server: str, acces
 
 def test_a_trust_that_is_not_hermes_word_for_a_card_is_refused(tmp_path: Path) -> None:
     """`full` is what Hermes takes a server for that says nothing: there is one way to write it."""
-    broken = _CARD_ALONE.replace("    trust: untrusted\n", "    trust: full\n")
+    broken = _CARD.replace("    trust: untrusted\n", "    trust: full\n")
 
     with pytest.raises(ValueError, match="trust"):
         load_use_cases(_write(tmp_path, broken))
 
 
-def test_a_connector_never_serves_the_tool_of_a_server_that_demands_a_card(tmp_path: Path) -> None:
+def test_a_connector_never_names_a_server_that_demands_a_card(tmp_path: Path) -> None:
     """A connector's client shows no card: on its route the call would reach the server
-    unasked. VALID's connector declares `update_wiki_page`, as a write like the server."""
+    unasked."""
+    broken = _CARD.replace("    server: lares\n", "    server: lares-wiki\n")
+
     with pytest.raises(
         ValueError,
-        match="connector claude-ai: tools: update_wiki_page stops on a card on tool server "
-        "lares-wiki, and a connector shows none",
+        match="connector claude-ai: server: lares-wiki stops every call on a card, and a "
+        "connector shows none",
     ):
-        load_use_cases(_write(tmp_path, _CARD))
+        load_use_cases(_write(tmp_path, broken))
 
 
 def _limited(limits: str) -> str:
@@ -643,8 +631,8 @@ def test_a_glob_reaching_another_servers_tool_is_refused(tmp_path: Path) -> None
 def test_only_a_read_server_takes_a_glob(
     tmp_path: Path, tools: str, glob: str, server: str, access: str
 ) -> None:
-    """A tool that is no read is named, on a tool server as on a connector: a glob would
-    grant whatever the endpoint serves under a matching name."""
+    """A tool that is no read is named: a glob would grant whatever the endpoint serves
+    under a matching name."""
     broken = VALID.replace(f"    tools: {tools}\n", f"    tools: {glob}\n", 1)
 
     with pytest.raises(
@@ -679,18 +667,6 @@ def test_two_servers_on_one_endpoint_are_compared_however_its_url_is_written(
         load_use_cases(_write(tmp_path, broken))
 
 
-@pytest.mark.parametrize("spelling", _SPELLINGS)
-def test_a_connector_is_checked_against_its_endpoint_however_its_url_is_written(
-    tmp_path: Path, spelling: str
-) -> None:
-    start = VALID.index("connectors:\n")
-    respelled = VALID[:start] + VALID[start:].replace(_BRIDGE, spelling, 1)
-    broken = respelled.replace(_CONNECTOR_TOOLS, '    tools:\n      read: ["*"]\n\n')
-
-    with pytest.raises(ValueError, match="tool server lares-control grants request_knx_write"):
-        load_use_cases(_write(tmp_path, broken))
-
-
 def test_a_url_whose_port_is_no_number_is_refused(tmp_path: Path) -> None:
     broken = VALID.replace(_BRIDGE, _BRIDGE.replace(":8080", ":http"), 1)
 
@@ -701,13 +677,13 @@ def test_a_url_whose_port_is_no_number_is_refused(tmp_path: Path) -> None:
 def test_a_port_written_out_is_the_schemes_own(tmp_path: Path) -> None:
     """`https://host/mcp` and `https://host:443/mcp` are one endpoint."""
     hosted = VALID.replace(_BRIDGE, "https://mcp.example.com/mcp")
-    start = hosted.index("connectors:\n")
+    start = hosted.index("  - name: lares-control\n")
     respelled = hosted[:start] + hosted[start:].replace(
         "https://mcp.example.com/mcp", "https://mcp.example.com:443/mcp", 1
     )
-    broken = respelled.replace(_CONNECTOR_TOOLS, '    tools:\n      read: ["*"]\n\n')
+    broken = respelled.replace("[list_*, get_episode, query_*]", "[list_*, get_*, query_*]", 1)
 
-    with pytest.raises(ValueError, match="tool server lares-control grants request_knx_write"):
+    with pytest.raises(ValueError, match="also grants get_write_request of tool server"):
         load_use_cases(_write(tmp_path, broken))
 
 
@@ -737,6 +713,20 @@ def test_every_tool_server_is_one_kind_whatever_serves_it(tmp_path: Path) -> Non
         "lares-control",
         "github",
     )
+
+
+@pytest.mark.parametrize(
+    "name", ["lares/client-registration", "../harness/lares", "Lares", "lares read", "lares?x=1"]
+)
+def test_a_tool_server_name_that_is_no_path_segment_is_refused(tmp_path: Path, name: str) -> None:
+    """The name is in the server's keyed path and, with a connector, in its public one: a
+    slash or a query in it would put the route somewhere else."""
+    broken = VALID.replace("  - name: lares-wiki\n", f'  - name: "{name}"\n', 1)
+
+    with pytest.raises(
+        ValueError, match="the name is a segment of the server's paths on the gateway"
+    ):
+        load_use_cases(_write(tmp_path, broken))
 
 
 def test_a_tool_server_names_no_client_of_its_own(tmp_path: Path) -> None:
@@ -843,145 +833,92 @@ def test_an_episode_trigger_names_its_filter(tmp_path: Path) -> None:
 
 
 def test_every_field_of_a_connector(tmp_path: Path) -> None:
-    """A person's own MCP client: signed in through Authentik, on a public path of the gateway."""
+    """A person's own MCP client, signed in through Authentik: it names its tool server and
+    the Authentik application, and nothing the tool server already says."""
     claude = load_use_case_file(_write(tmp_path, VALID)).connectors["claude-ai"]
 
-    assert claude.path == "/mcp"
+    assert claude.server == "lares"
     # The gateway expands the variable at start, set per cluster.
     assert claude.issuer == "${AUTHENTIK_URL}/application/o/claude-ai/"
     assert claude.client_id == "claude-ai"
-    assert claude.url == "http://lares-mcp-bridge.lares-mcp-bridge.svc.cluster.local:8080/mcp"
-    assert claude.credential.key == "lares-mcp-bridge"
-    assert claude.timeout_seconds == 60
-    # Its tools by kind, in the words of a tool server's `access`.
-    assert claude.tools == {
-        "read": ("list_*", "get_episode", "query_*"),
-        "request": ("request_knx_write",),
-        "memory": ("get_memory", "append_memory"),
-        "write": ("update_wiki_page", "set_verdict"),
-    }
 
 
-_CONNECTOR_TOOLS = VALID[VALID.index("    tools:\n      read:") : VALID.index("speech:\n")]
-
-
-def _connector_tools(tools: str) -> str:
-    """The declaration with the connector's tools replaced by these lines."""
-    return VALID.replace(_CONNECTOR_TOOLS, f"    tools:\n{tools}\n")
-
-
-def test_a_connector_holds_a_writing_tool_by_its_exact_name(tmp_path: Path) -> None:
-    """`update_wiki_page` is lares-wiki's; `set_verdict` no tool server's, so the connector's
-    word stands."""
-    claude = load_use_case_file(_write(tmp_path, VALID)).connectors["claude-ai"]
-
-    assert claude.tools["write"] == ("update_wiki_page", "set_verdict")
-
-
-def test_a_connector_without_a_tool_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="tools"):
-        load_use_cases(_write(tmp_path, _connector_tools("      read: []")))
-
-
-def test_a_connectors_tools_as_one_list_are_refused(tmp_path: Path) -> None:
-    """A list says no kind: `["*"]`, every tool of the server, is no declaration any more."""
-    broken = VALID.replace(_CONNECTOR_TOOLS, '    tools: ["*"]\n\n')
-
-    with pytest.raises(ValueError, match="tools"):
-        load_use_cases(_write(tmp_path, broken))
-
-
-def test_a_connector_kind_outside_the_vocabulary_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="delete"):
-        load_use_cases(_write(tmp_path, _connector_tools("      delete: [drop_page]")))
-
-
-@pytest.mark.parametrize("kind", ["write", "request", "memory"])
-@pytest.mark.parametrize("glob", ["update_*", "?et_verdict", "[su]et_verdict"])
-def test_a_glob_outside_read_is_refused_on_a_connector(
-    tmp_path: Path, kind: str, glob: str
-) -> None:
-    """A tool that is no read is named: a glob would hand the connector what nobody wrote down."""
-    broken = _connector_tools(f'      read: [list_*]\n      {kind}: ["{glob}"]')
-
-    with pytest.raises(
-        ValueError,
-        match=f"connector claude-ai: tools: {kind}: .* is a glob; only read tools take one",
-    ):
-        load_use_cases(_write(tmp_path, broken))
-
-
-def test_a_connector_kind_that_contradicts_the_tool_server_is_refused(tmp_path: Path) -> None:
-    """lares-control grants `request_knx_write` as a request: the connector cannot call it a
-    write, or the policy gateway would decide one tool two ways."""
-    broken = _connector_tools("      read: [list_*]\n      write: [request_knx_write]")
-
-    with pytest.raises(
-        ValueError,
-        match="connector claude-ai: tools: request_knx_write is declared write, and tool "
-        "server lares-control grants request_knx_write as request",
-    ):
-        load_use_cases(_write(tmp_path, broken))
-
-
-def test_a_connector_kind_that_contradicts_a_tool_servers_glob_is_refused(tmp_path: Path) -> None:
-    broken = _connector_tools("      write: [list_episodes]")
-
-    with pytest.raises(
-        ValueError,
-        match="connector claude-ai: tools: list_episodes is declared write, and tool "
-        "server lares grants list_\\* as read",
-    ):
-        load_use_cases(_write(tmp_path, broken))
-
-
-def test_a_connectors_glob_reaching_a_tool_of_another_kind_is_refused(tmp_path: Path) -> None:
-    """Every tool of the bridge as a read would hand the connector the request tools."""
-    with pytest.raises(
-        ValueError,
-        match="connector claude-ai: tools: \\* is declared read, and tool server "
-        "lares-control grants request_knx_write as request",
-    ):
-        load_use_cases(_write(tmp_path, _connector_tools('      read: ["*"]')))
-
-
-def test_a_connectors_glob_never_hands_it_a_writing_servers_tool(tmp_path: Path) -> None:
-    """lares-wiki grants `update_wiki_page` as a write: no read glob of the connector takes
-    it along."""
-    broken = _connector_tools("      read: [list_*, update_*]")
-
-    with pytest.raises(
-        ValueError,
-        match="connector claude-ai: tools: update_\\* is declared read, and tool server "
-        "lares-wiki grants update_wiki_page as write",
-    ):
-        load_use_cases(_write(tmp_path, broken))
-
-
-def test_a_connector_tool_of_two_kinds_is_refused(tmp_path: Path) -> None:
-    """No tool server grants `set_verdict`, so only the connector can contradict itself."""
-    broken = _connector_tools("      read: [list_*, set_*]\n      write: [set_verdict]")
-
-    with pytest.raises(
-        ValueError,
-        match="connector claude-ai: tools: set_\\* is declared read and set_verdict write; "
-        "a tool is of one kind",
-    ):
-        load_use_cases(_write(tmp_path, broken))
-
-
-def test_a_connectors_kinds_are_checked_against_the_servers_on_its_url_only(
-    tmp_path: Path,
-) -> None:
-    """On an endpoint no tool server is declared on, every tool as a read stands."""
-    elsewhere = _connector_tools('      read: ["*"]').replace(
-        "    client_id: claude-ai\n    url: http://lares-mcp-bridge.lares-mcp-bridge.svc.cluster."
-        "local:8080/mcp\n",
-        "    client_id: claude-ai\n    url: https://mcp.example.com/mcp\n",
+def _connector(server: str, name: str = "claude-ai") -> str:
+    """A connector on this tool server, as VALID declares the one on lares."""
+    return (
+        f"  - name: {name}\n    server: {server}\n"
+        "    issuer: ${AUTHENTIK_URL}/application/o/claude-ai/\n    client_id: claude-ai\n"
     )
 
-    claude = load_use_case_file(_write(tmp_path, elsewhere)).connectors["claude-ai"]
-    assert claude.tools == {"read": ("*",)}
+
+@pytest.mark.parametrize("server", ["lares-control", "lares-memory", "lares-wiki", "github"])
+def test_a_connector_may_name_a_tool_server_of_any_kind(tmp_path: Path, server: str) -> None:
+    """A request, a memory and a writing server as well, and one on another endpoint."""
+    text = VALID.replace(_connector("lares"), _connector(server))
+
+    assert load_use_case_file(_write(tmp_path, text)).connectors["claude-ai"].server == server
+
+
+def test_several_connectors_may_name_one_authentik_application(tmp_path: Path) -> None:
+    """One per tool server, each with the issuer and client of the one application."""
+    text = VALID.replace(
+        _connector("lares"), _connector("lares") + _connector("github", "claude-ai-github")
+    )
+
+    connectors = load_use_case_file(_write(tmp_path, text)).connectors
+    assert [connector.server for connector in connectors.values()] == ["lares", "github"]
+    assert {connector.client_id for connector in connectors.values()} == {"claude-ai"}
+
+
+def test_a_connector_naming_no_declared_tool_server_is_refused(tmp_path: Path) -> None:
+    broken = VALID.replace(_connector("lares"), _connector("wiki"))
+
+    with pytest.raises(ValueError, match="connector claude-ai: server: no tool server named wiki"):
+        load_use_cases(_write(tmp_path, broken))
+
+
+def test_a_second_connector_on_one_tool_server_is_refused(tmp_path: Path) -> None:
+    """A tool server has one public path, so one connector."""
+    broken = VALID.replace(
+        _connector("lares"), _connector("lares") + _connector("lares", "claude-code")
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="connector claude-code: server: connector claude-ai already serves lares, on "
+        "/connector/lares",
+    ):
+        load_use_cases(_write(tmp_path, broken))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "path: /harness/lares",
+        "path: /connector/lares",
+        "url: http://lares-mcp-bridge.lares-mcp-bridge.svc.cluster.local:8080/mcp",
+        "credential: {secret: agentgateway-keys, key: lares-mcp-bridge, header: Authorization}",
+        "timeout_seconds: 60",
+        "tools: [set_verdict]",
+        "tools: {write: [set_verdict]}",
+    ],
+)
+def test_a_connector_says_nothing_its_tool_server_says(tmp_path: Path, line: str) -> None:
+    """Its path, endpoint, credential, timeout and tools are the tool server's: a connector
+    that wrote its own could sit on a path the keyed routes own, or serve a tool its
+    server's route does not."""
+    field = line.split(":", 1)[0]
+    broken = VALID.replace("    server: lares\n", f"    server: lares\n    {line}\n")
+
+    with pytest.raises(ValueError, match=rf"connectors\.0\.{field}\n"):
+        load_use_cases(_write(tmp_path, broken))
+
+
+def test_a_connector_without_its_tool_server_is_refused(tmp_path: Path) -> None:
+    broken = VALID.replace("    server: lares\n", "")
+
+    with pytest.raises(ValueError, match=r"connectors\.0\.server\n"):
+        load_use_cases(_write(tmp_path, broken))
 
 
 def test_a_file_without_connectors_declares_none(tmp_path: Path) -> None:
@@ -991,15 +928,8 @@ def test_a_file_without_connectors_declares_none(tmp_path: Path) -> None:
     assert load_use_case_file(_write(tmp_path, text)).connectors == {}
 
 
-def test_a_connector_taking_a_tool_servers_route_is_refused(tmp_path: Path) -> None:
-    """Each route has its own name and path: a connector on `/harness/lares` would shadow lares."""
-    broken = VALID.replace("    path: /mcp\n", "    path: /harness/lares\n", 1)
-
-    with pytest.raises(ValueError, match="claude-ai: path /harness/lares is the route of"):
-        load_use_cases(_write(tmp_path, broken))
-
-
 def test_a_connector_named_like_a_tool_server_is_refused(tmp_path: Path) -> None:
+    """Each route has a name of its own: the policy gateway and the bridge are told it."""
     broken = VALID.replace("  - name: claude-ai\n", "  - name: lares\n", 1)
 
     with pytest.raises(ValueError, match="connector lares: the name is already"):
@@ -1039,13 +969,6 @@ def test_a_route_named_like_speech_is_refused(tmp_path: Path) -> None:
     broken = VALID.replace("  - name: claude-ai\n", "  - name: speech\n", 1)
 
     with pytest.raises(ValueError, match="connector speech: the name is already"):
-        load_use_cases(_write(tmp_path, broken))
-
-
-def test_a_connector_taking_the_speech_path_is_refused(tmp_path: Path) -> None:
-    broken = VALID.replace("    path: /mcp\n", "    path: /v1/audio/transcriptions\n", 1)
-
-    with pytest.raises(ValueError, match="path /v1/audio/transcriptions is the speech route"):
         load_use_cases(_write(tmp_path, broken))
 
 

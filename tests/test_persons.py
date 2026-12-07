@@ -12,7 +12,7 @@ from lares_agent_trigger.persons import PersonsFile, load_persons_file
 from lares_agent_trigger.use_cases import load_use_case_file
 
 # The messenger holds lares, lares-control and github; lares-wiki and lares-knx-write write,
-# the second demanding a card; claude-ai is the connector.
+# the second demanding a card; claude-ai-lares is a connector.
 USE_CASES = Path(__file__).parent / "rendering" / "use-cases.yaml"
 
 VALID = """
@@ -51,7 +51,7 @@ persons:
   - name: kim
     discord: admin
     tools: [lares, lares-control, github]
-    connectors: [claude-ai]
+    connectors: [claude-ai-lares]
     model: owner-subscription
     keep_answers: true
     enabled: true
@@ -253,7 +253,7 @@ def test_every_field_of_a_person(tmp_path: Path) -> None:
         "owner-subscription",
     )
     assert kim.keep_answers is True
-    assert kim.connectors == ("claude-ai",)
+    assert kim.connectors == ("claude-ai-lares",)
     assert (lou.discord, lou.keep_answers, lou.connectors) == (True, False, ())
     assert (max_.discord, max_.dormant) == (None, "Waits for their own account.")
     assert declared.source_of(lou).name == "free-account"
@@ -311,7 +311,9 @@ def test_a_handle_of_a_speech_client_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_connector_nobody_declared_is_refused(tmp_path: Path) -> None:
-    text = (VALID + PERSONS).replace("    connectors: [claude-ai]\n", "    connectors: [openai]\n")
+    text = (VALID + PERSONS).replace(
+        "    connectors: [claude-ai-lares]\n", "    connectors: [openai]\n"
+    )
 
     with pytest.raises(ValueError, match="person kim: connectors: no connector named openai"):
         _load(tmp_path, text)

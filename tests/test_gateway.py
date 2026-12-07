@@ -17,7 +17,8 @@ and the upload it got. The policy gateway is no stand-in: Open Policy Agent's
 Envoy image under the declared address, deciding by `policy.rego`, with its
 decision log on the console and following the trace of the call it is asked
 about. What it was asked is read from that log, on a tool server's route and
-on the connector's. The rate limit is the gateway's own: the route of the
+on a connector's. Two connectors sign in with one Authentik application, each
+on the public path of its tool server. The rate limit is the gateway's own: the route of the
 server that declares one counts in the gateway's memory for as long as it
 runs, so each test of it calls names of its own, and one test alone calls
 without a name.
@@ -202,7 +203,9 @@ def gateway(rendered: Rendered) -> Iterator[Gateway]:
         gateway.write("config", {"config.yaml": yaml.safe_dump(rendered.config())})
         for secret, files in rendered.credentials().items():
             gateway.write(f"credentials/{secret}", files)
-        issuer = declared.connectors["claude-ai"].issuer.replace("${AUTHENTIK_URL}", AUTHENTIK_URL)
+        # Every connector signs in with the one application.
+        (issuer,) = {connector.issuer for connector in declared.connectors.values()}
+        issuer = issuer.replace("${AUTHENTIK_URL}", AUTHENTIK_URL)
         jwk = {**jwt.algorithms.RSAAlgorithm.to_jwk(SIGNING_KEY.public_key(), as_dict=True)}
         jwks = json.dumps({"keys": [{**jwk, "kid": "authentik", "alg": "RS256", "use": "sig"}]})
         containers.append(_stand_in(network, "authentik", FAKE_AUTHENTIK, ISSUER=issuer, JWKS=jwks))
@@ -349,8 +352,8 @@ def _logs(container: str) -> str:
 class _Session:
     """One client on one route, as the harness holds it: one handshake, then its requests.
 
-    It keeps the session id the gateway hands out, if it hands one out. `path`
-    is a connector's own; a tool server's route is `/harness/<route>`.
+    It keeps the session id the gateway hands out, if it hands one out. A
+    tool server's route is `/harness/<route>`; `path` is a connector's.
     """
 
     def __init__(
@@ -432,7 +435,7 @@ def _open(
 
 
 def _token(username: str, **claims: Any) -> str:
-    """An access token of the connector's Authentik application for this username."""
+    """An access token of the connectors' Authentik application for this username."""
     issuer = f"{AUTHENTIK_URL}/application/o/claude-ai/"
     now = int(time.time())
     payload = {
@@ -447,8 +450,16 @@ def _token(username: str, **claims: Any) -> str:
     return jwt.encode(payload, SIGNING_KEY, algorithm="RS256", headers={"kid": "authentik"})
 
 
-def _connector(gateway: Gateway, token: str | None) -> _Session:
-    return _Session(gateway, "claude-ai", token, path="/mcp")
+# The tool servers the declaration's two connectors serve: `claude-ai-lares` the read
+# server, `claude-ai-lares-wiki` the wiki's writing server.
+READS, WIKI = "lares", "lares-wiki"
+
+
+def _connector(
+    gateway: Gateway, token: str | None, server: str = READS, headers: dict[str, str] | None = None
+) -> _Session:
+    """A person's own client on the connector of this tool server."""
+    return _Session(gateway, server, token, headers, path=f"/connector/{server}")
 
 
 BRIDGE_KEY = f"Bearer {_value('lares-mcp-bridge')}"
@@ -598,14 +609,14 @@ def _seen(session: _Session, key: str) -> str | None:
 
 def test_a_connector_without_a_token_points_the_client_at_its_sign_in(gateway: Gateway) -> None:
     """A 401 naming the metadata, which names the gateway as the authorization server."""
-    response = httpx.post(f"{gateway.url}/mcp", json={}, timeout=30)
+    response = httpx.post(f"{gateway.url}/connector/lares", json={}, timeout=30)
 
     assert response.status_code == 401
-    metadata = f"{gateway.url}/.well-known/oauth-protected-resource/mcp"
+    metadata = f"{gateway.url}/.well-known/oauth-protected-resource/connector/lares"
     assert response.headers["www-authenticate"] == f'Bearer resource_metadata="{metadata}"'
     resource = httpx.get(metadata, timeout=30).json()
-    assert resource["resource"] == f"{gateway.url}/mcp"
-    assert resource["authorization_servers"] == [f"{gateway.url}/mcp"]
+    assert resource["resource"] == f"{gateway.url}/connector/lares"
+    assert resource["authorization_servers"] == [f"{gateway.url}/connector/lares"]
     assert "offline_access" in resource["scopes_supported"]
 
 
@@ -613,52 +624,88 @@ def test_a_connector_behind_tls_names_its_public_address(gateway: Gateway) -> No
     """Behind the ingress, the scheme comes from `X-Forwarded-Proto` and the host from `Host`."""
     public = {"Host": "mcp.example.org", "X-Forwarded-Proto": "https"}
 
-    response = httpx.post(f"{gateway.url}/mcp", json={}, headers=public, timeout=30)
-    metadata = "https://mcp.example.org/.well-known/oauth-protected-resource/mcp"
+    response = httpx.post(f"{gateway.url}/connector/lares", json={}, headers=public, timeout=30)
+    metadata = "https://mcp.example.org/.well-known/oauth-protected-resource/connector/lares"
     assert response.headers["www-authenticate"] == f'Bearer resource_metadata="{metadata}"'
     resource = httpx.get(
-        f"{gateway.url}/.well-known/oauth-protected-resource/mcp", headers=public, timeout=30
+        f"{gateway.url}/.well-known/oauth-protected-resource/connector/lares",
+        headers=public,
+        timeout=30,
     ).json()
-    assert resource["resource"] == "https://mcp.example.org/mcp"
-    assert resource["authorization_servers"] == ["https://mcp.example.org/mcp"]
+    assert resource["resource"] == "https://mcp.example.org/connector/lares"
+    assert resource["authorization_servers"] == ["https://mcp.example.org/connector/lares"]
 
 
 def test_a_connector_hands_out_authentiks_endpoints_and_its_one_client(gateway: Gateway) -> None:
     """Authentik registers no clients: the gateway answers with the pre-registered one."""
     server = httpx.get(
-        f"{gateway.url}/.well-known/oauth-authorization-server/mcp", timeout=30
+        f"{gateway.url}/.well-known/oauth-authorization-server/connector/lares", timeout=30
     ).json()
     assert server["authorization_endpoint"] == (
         f"{AUTHENTIK_URL}/application/o/claude-ai/authorize/"
     )
-    assert server["registration_endpoint"].endswith("/mcp/client-registration")
+    assert server["registration_endpoint"].endswith("/connector/lares/client-registration")
 
     registered = httpx.post(
-        f"{gateway.url}/.well-known/oauth-authorization-server/mcp/client-registration",
+        f"{gateway.url}/.well-known/oauth-authorization-server/connector/lares/client-registration",
         json={"redirect_uris": ["https://claude.ai/api/mcp/auth_callback"]},
         timeout=30,
     )
     assert registered.json()["client_id"] == "claude-ai"
 
 
-def test_a_connector_serves_a_declared_person_the_tools_it_declares(gateway: Gateway) -> None:
-    """Its tools of every kind, and not the bridge's request tool, which it leaves out."""
+def test_a_connector_serves_a_declared_person_what_its_tool_servers_route_serves(
+    gateway: Gateway,
+) -> None:
+    """The read server's tools and no other of the bridge's, under the server's credential;
+    the bridge is told the connector and the person."""
     session = _connector(gateway, _token("kim"))
 
     assert session.initialize() == 200
-    assert session.tools() == [
-        "list_episodes",
-        "get_episode",
-        "query_timeseries",
-        "get_memory",
-        "update_wiki_page",
-        "set_verdict",
-    ]
-    assert session.caller("set_verdict") == {
+    assert session.tools() == _open(gateway, READS, _value("kim-gateway-key")).tools()
+    assert session.tools() == ["list_episodes", "get_episode", "query_timeseries"]
+    assert session.caller("get_episode") == {
         "authorization": BRIDGE_KEY,
-        "client": "claude-ai",
+        "client": "claude-ai-lares",
         "enduser": "kim",
     }
+
+
+def test_a_second_connector_on_its_own_path_takes_a_token_of_the_shared_client(
+    gateway: Gateway,
+) -> None:
+    """One token, signed for the one application, opens both connectors: each lists its own
+    tool server's tools and calls them under its own name."""
+    token = _token("kim")
+    reads, wiki = _connector(gateway, token), _connector(gateway, token, WIKI)
+
+    assert reads.initialize() == 200
+    assert wiki.initialize() == 200
+    assert wiki.tools() == ["update_wiki_page"]
+    assert "update_wiki_page" not in reads.tools()
+    assert wiki.caller("update_wiki_page") == {
+        "authorization": BRIDGE_KEY,
+        "client": "claude-ai-lares-wiki",
+        "enduser": "kim",
+    }
+
+
+def test_a_token_of_the_shared_client_opens_only_the_connectors_its_person_holds(
+    gateway: Gateway,
+) -> None:
+    """lou holds the read connector alone: their token, valid for the application both
+    connectors sign in with, is refused on the wiki's as a stranger's is."""
+    token = _token("lou")
+
+    assert _connector(gateway, token).initialize() == 200
+    assert _connector(gateway, token, WIKI).initialize() == 500
+
+
+def test_a_keyed_route_takes_no_token_and_a_connector_no_key(gateway: Gateway) -> None:
+    """Each door has its own lock: a person's token opens no `/harness/` route, and a
+    profile's key no connector."""
+    assert _initialize(gateway, READS, _token("kim")) == 401
+    assert _connector(gateway, _value("kim-gateway-key")).initialize() == 401
 
 
 def test_a_connector_refuses_anyone_else(gateway: Gateway) -> None:
@@ -670,12 +717,12 @@ def test_a_connector_refuses_anyone_else(gateway: Gateway) -> None:
 def test_a_connector_caller_never_names_itself_to_the_bridge(gateway: Gateway) -> None:
     """The person comes from the token, whatever headers the client sends."""
     forged = {"X-Client-Id": "lares", "X-Enduser-Id": "lou"}
-    session = _Session(gateway, "claude-ai", _token("kim"), forged, path="/mcp")
+    session = _connector(gateway, _token("kim"), headers=forged)
 
     assert session.initialize() == 200
     assert session.caller("get_episode") == {
         "authorization": BRIDGE_KEY,
-        "client": "claude-ai",
+        "client": "claude-ai-lares",
         "enduser": "kim",
     }
 
@@ -829,23 +876,20 @@ def test_a_writing_servers_route_names_the_write_and_who_named_the_server(
 
 
 @pytest.mark.parametrize(
-    ("tool", "kind"),
+    ("connector", "server", "tool", "kind"),
     [
-        ("get_episode", "read"),
-        ("list_episodes", "read"),
-        ("get_memory", "memory"),
-        ("update_wiki_page", "write"),
-        ("set_verdict", "write"),
+        ("claude-ai-lares", READS, "get_episode", "read"),
+        ("claude-ai-lares-wiki", WIKI, "update_wiki_page", "write"),
     ],
 )
-def test_on_a_connectors_route_the_policy_gateway_is_asked_who_signed_in_and_the_tools_kind(
-    gateway: Gateway, tool: str, kind: str
+def test_on_a_connectors_route_the_policy_gateway_is_asked_who_signed_in_and_the_servers_kind(
+    gateway: Gateway, connector: str, server: str, tool: str, kind: str
 ) -> None:
-    """The person is the token's `preferred_username`; the kind is the one the connector
-    declares for the called tool, a read by its name or its glob. The tool, its arguments and
-    the call's id arrive where they do on a tool server's route."""
+    """The person is the token's `preferred_username`; the kind is the tool server's, as on
+    the server's own route. The tool, its arguments and the call's id arrive where they do
+    there."""
     marker = uuid.uuid4().hex
-    session = _connector(gateway, _token("kim"))
+    session = _connector(gateway, _token("kim"), server)
     assert session.initialize() == 200
 
     answer = session.call(tool, marker=marker)
@@ -853,32 +897,50 @@ def test_on_a_connectors_route_the_policy_gateway_is_asked_who_signed_in_and_the
     assert json.loads(answer["result"]["content"][0]["text"])["enduser"] == "kim"
     asked = _decision(gateway, marker)["input"]
     assert asked["attributes"]["metadataContext"]["filterMetadata"] == {
-        "call": {"route": "claude-ai", "kind": kind},
+        "call": {"route": connector, "kind": kind},
         "person": {"handle": "kim"},
     }
     assert asked["parsed_body"]["id"] == answer["id"]
     assert asked["parsed_body"]["params"] == {"name": tool, "arguments": {"marker": marker}}
 
 
-def test_a_tool_a_connector_does_not_declare_is_of_no_kind_and_refused(gateway: Gateway) -> None:
-    """The bridge serves `request_knx_write` and the connector leaves it out: the policy
-    gateway is told no kind of the vocabulary and refuses, before the route's tool list
-    would. On its own server's route the same call, by the same person, is a request and
-    passes."""
+def test_a_tool_outside_a_connectors_tool_server_never_reaches_the_bridge(
+    gateway: Gateway,
+) -> None:
+    """The bridge serves `request_knx_write` and the read server does not: on the read
+    connector the policy gateway is told a read, as for every call there, and allows it; the
+    route's tool list then refuses, as on the server's own route. On its own server's route
+    the same call, by the same person, is a request and passes."""
     marker = uuid.uuid4().hex
     session = _connector(gateway, _token("kim"))
     assert session.initialize() == 200
 
     answer = session.call("request_knx_write", value=30, marker=marker)
 
-    assert answer["result"]["structuredContent"] == {"refused": "no rule allows this call"}
+    assert "result" not in answer
     decision = _decision(gateway, marker)
+    assert decision["result"] == {"allowed": True}
     assert decision["input"]["attributes"]["metadataContext"]["filterMetadata"] == {
-        "call": {"route": "claude-ai", "kind": "undeclared"},
+        "call": {"route": "claude-ai-lares", "kind": "read"},
         "person": {"handle": "kim"},
     }
     own = _open(gateway, "lares-control", _value("kim-gateway-key"))
     assert own.caller("request_knx_write")["enduser"] == "kim"
+
+
+def test_a_refusal_on_a_connector_reaches_the_client_as_on_the_servers_route(
+    gateway: Gateway,
+) -> None:
+    """The writing server's rule decides the call on the connector too: a value out of range
+    is refused with the reason, under the connector's name."""
+    session = _connector(gateway, _token("kim"), WIKI)
+    assert session.initialize() == 200
+
+    answer = session.call("update_wiki_page", value=150)
+
+    assert answer["result"]["structuredContent"] == {
+        "refused": "update_wiki_page on claude-ai-lares-wiki: 150 is out of range for kim"
+    }
 
 
 def test_a_connectors_token_never_reaches_the_policy_gateway(gateway: Gateway) -> None:

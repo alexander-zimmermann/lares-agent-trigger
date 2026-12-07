@@ -34,9 +34,11 @@ This module keeps the rules the rendering follows:
   was one;
 - a tool server's rate limit counts its route's tool calls only, after the policy gateway
   allowed them, in the gateway's memory;
-- the policy gateway is told a call's kind: on a tool server's route the
-  server's `access`, on a connector's the kind the connector declares for the
-  called tool, and for a tool it does not declare none a rule could allow.
+- a connector's route is its tool server's route behind another sign-in: the
+  server's endpoint, credential, timeout, tool list and rate limit, on the
+  server's public path;
+- the policy gateway is told a call's kind, which is the tool server's
+  `access` on its own route and on its connector's.
 """
 
 from __future__ import annotations
@@ -69,6 +71,7 @@ from .use_cases import (
     ToolServer,
     UseCase,
     UseCaseFile,
+    connector_path,
     harness_path,
     load_use_case_file,
 )
@@ -143,9 +146,6 @@ _POLICY_BODY_BYTES = 1024 * 1024
 # The one header of the call the policy gateway is sent: it parses a JSON body only when told
 # it is one. The caller's key or token stays at the gateway.
 _POLICY_HEADERS = ("content-type",)
-# The kind of a tool a connector does not declare: no word of a tool server's `access`, so no
-# rule allows it.
-_UNDECLARED = "undeclared"
 
 # Every profile serves its API under this key; the default profile chats under the bot token.
 _API_SERVER_KEY = "API_SERVER_KEY"
@@ -261,9 +261,11 @@ class _ServerRoute:
 
 @dataclass(frozen=True)
 class _ConnectorRoute:
-    """One route of the gateway for a connector: the persons who may sign in on it."""
+    """One route of the gateway for a connector: the tool server it serves, and the persons
+    who may sign in on it."""
 
     connector: Connector
+    server: ToolServer
     handles: list[str]
 
 
@@ -782,7 +784,8 @@ def _connector_routes(declared: UseCaseFile, persons: PersonsFile) -> list[_Conn
     for connector in declared.connectors.values():
         handles = [p.name for p in persons.enabled_persons if connector.name in p.connectors]
         if handles:
-            routes.append(_ConnectorRoute(connector, handles))
+            server = declared.tool_servers[connector.server]
+            routes.append(_ConnectorRoute(connector, server, handles))
     return routes
 
 
@@ -863,19 +866,34 @@ def _route_config(route: _ServerRoute, policy_gateway: PolicyGateway | None) -> 
     """A tool server's route; its policies stand in the order the gateway applies them."""
     server = route.server
     enduser = f"apiKey.{_KEY_ENDUSER}"
-    # Every tool of a server is of the server's kind.
-    kind = json.dumps(server.access)
     return {
         "name": server.name,
         "matches": [{"path": {"exact": harness_path(server.name)}}],
         "policies": {
             "apiKey": {"mode": "strict", "keys": [_api_key(key) for key in route.keys]},
-            **_ext_authz(policy_gateway, server.name, kind, enduser),
-            **_rate_limit(server.rate_limits),
-            "mcpAuthorization": {"rules": [_tool_rule(pattern) for pattern in server.tools]},
-            "backendAuth": _backend_auth(server.credential),
+            **_server_policies(server, policy_gateway, server.name, enduser),
         },
         "backends": [_backend(server.name, server.url, server.timeout_seconds, enduser)],
+    }
+
+
+def _server_policies(
+    server: ToolServer, policy_gateway: PolicyGateway | None, route: str, enduser: str
+) -> dict[str, Any]:
+    """What a route holds behind its sign-in, the tool server's own and its connector's alike:
+    the question to the policy gateway, the server's rate limit, its tool list and its
+    credential, in the order the gateway applies them.
+
+    Every tool of a server is of the server's kind, on whichever route it is
+    called. `route` is the name the policy gateway is told, `enduser` where
+    the route reads the person.
+    """
+    kind = json.dumps(server.access)
+    return {
+        **_ext_authz(policy_gateway, route, kind, enduser),
+        **_rate_limit(server.rate_limits),
+        "mcpAuthorization": {"rules": [_tool_rule(pattern) for pattern in server.tools]},
+        "backendAuth": _backend_auth(server.credential),
     }
 
 
@@ -945,41 +963,25 @@ def _rate_limit(limits: Sequence[RateLimit]) -> dict[str, Any]:
     return {"localRateLimit": {"conditional": entries}}
 
 
-def _kind_expression(connector: Connector) -> str:
-    """The CEL expression of the called tool's kind, as the connector declares it.
-
-    A tool of another kind than read is found by its exact name, a read by
-    the rule of its entry. A tool the connector does not declare gets a kind
-    no rule allows, so the answer never falls to the route's tool list alone.
-    The expression always yields a value: one that did not would take the
-    route's name out of the question with it.
-    """
-    named = "".join(
-        f"mcp.tool.name in {json.dumps(list(entries))} ? {json.dumps(kind)} : "
-        for kind, entries in connector.tools.items()
-        if kind != "read"
-    )
-    reads = " || ".join(_tool_rule(entry) for entry in connector.tools.get("read", ()))
-    read = f'({reads}) ? "read" : ' if reads else ""
-    return f"{named}{read}{json.dumps(_UNDECLARED)}"
-
-
 def _connector_config(
     route: _ConnectorRoute, policy_gateway: PolicyGateway | None
 ) -> dict[str, Any]:
-    """A connector's route: Authentik's sign-in, the declared persons only, the caller named;
-    its policies stand in the order the gateway applies them.
+    """A connector's route: Authentik's sign-in, the declared persons only, the caller named,
+    and behind them what its tool server's route holds.
 
     Authentik registers no clients, so the gateway answers a registration with
     the pre-registered client. A token of anyone but the declared persons is
     refused on the way to the server, after the sign-in that reads it and
-    after the policy gateway was asked. It is asked as on a tool server's
-    route, with the person who signed in and the called tool's kind.
+    after the policy gateway was asked: connectors on one Authentik
+    application take each other's tokens, so each route names who may pass.
+    The policy gateway is asked as on the tool server's route, with the
+    person who signed in and the server's kind. The route has a rate limit
+    of its own where the server declares one: the gateway counts per route.
     """
-    connector = route.connector
-    paths = [connector.path, *(path.format(path=connector.path) for path in _OAUTH_PATHS)]
+    connector, server = route.connector, route.server
+    public_path = connector_path(server.name)
+    paths = [public_path, *(path.format(path=public_path) for path in _OAUTH_PATHS)]
     persons = f"{_TOKEN_ENDUSER} in {json.dumps(route.handles)}"
-    kind = _kind_expression(connector)
     return {
         "name": connector.name,
         "matches": [{"path": {"exact": path}} for path in paths],
@@ -994,15 +996,11 @@ def _connector_config(
                     "bearerMethodsSupported": ["header"],
                 },
             },
-            **_ext_authz(policy_gateway, connector.name, kind, _TOKEN_ENDUSER),
-            "mcpAuthorization": {"rules": [_tool_rule(entry) for entry in connector.served]},
-            "backendAuth": _backend_auth(connector.credential),
+            **_server_policies(server, policy_gateway, connector.name, _TOKEN_ENDUSER),
         },
         "backends": [
             {
-                **_backend(
-                    connector.name, connector.url, connector.timeout_seconds, _TOKEN_ENDUSER
-                ),
+                **_backend(connector.name, server.url, server.timeout_seconds, _TOKEN_ENDUSER),
                 "policies": {"authorization": {"rules": [persons]}},
             }
         ],
@@ -1115,7 +1113,7 @@ def _routes_values(
     ]
     credentials = [
         *(route.server.credential for route in routes),
-        *(route.connector.credential for route in connectors),
+        *(route.server.credential for route in connectors),
         *([speech_route.speech.credential] if speech_route is not None else []),
     ]
     attached: dict[str, list[str]] = {}
