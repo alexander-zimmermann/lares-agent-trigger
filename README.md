@@ -71,8 +71,9 @@ gateway:
   otlp_endpoint: http://alloy-alloy-receiver.alloy.svc.cluster.local:4318  # where it sends a span of every call
   key_env: GATEWAY_KEY        # the variable every profile holds its one key for the gateway in
 
-policy_gateway:               # optional: without it no route asks anybody
+policy_gateway:               # optional: without it no route asks anybody, and nothing is hidden
   address: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:9191  # host:port of its gRPC port
+  rest_address: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:8181  # host:port of its REST API
 
 tool_servers:
   - name: lares
@@ -119,7 +120,7 @@ A tool server may limit how often its tools are called:
 
 `calls` in a window of `hours`, and each value of the argument `argument` of a call has a count of its own. The gateway counts on the server's route, in its memory (see [What a rate limit counts](#what-a-rate-limit-counts)). The loader refuses a limit that counts nothing, one without an `argument` or whose `argument` is not one name of the call's arguments, and a second limit on one server: the gateway applies one limit to a route's tool calls.
 
-The policy gateway is what the gateway asks before every tool call: [Open Policy Agent](https://www.openpolicyagent.org), answering Envoy's external authorization over gRPC at `address`. Once the file names it, every tool server's and every connector's route asks it and refuses the call it gets no answer for (see [What the policy gateway is asked](#what-the-policy-gateway-is-asked)); a file that names none renders the routes as they were before, byte for byte. The loader refuses an `address` that is not `host:port`.
+The policy gateway is what the gateway asks before every tool call: [Open Policy Agent](https://www.openpolicyagent.org), answering Envoy's external authorization over gRPC at `address`. Once the file names it, every tool server's and every connector's route asks it and refuses the call it gets no answer for (see [What the policy gateway is asked](#what-the-policy-gateway-is-asked)); a file that names none renders the routes as they were before, byte for byte. `rest_address` is its REST API, where the trigger reads the hidden list (see [Episodes on hidden group addresses](#episodes-on-hidden-group-addresses)); the generator renders nothing from it. The loader refuses a block without either, and an `address` or `rest_address` that is not `host:port`.
 
 A connector is a person's own MCP client, such as the claude.ai connector, signed in through Authentik on a public path of the gateway:
 
@@ -438,6 +439,7 @@ The trigger's own API sits on the receiver's port. The bridge forwards its `star
 | an event use case           | runs on the episode `subject` names, through the Runs API, with the filter skipped and everything else as on an event: the claim, the daily cap, the retry, the delivery | `202` with `run_id`, `subject_key` and the `output` targets, once the row is claimed |
 | a schedule use case         | its managed job runs now (`POST /api/jobs/{id}/run`); it takes no subject. `focus`, what the person asked it to look at (at most 500 characters), goes into that one run's prompt, never into the job's; an event use case takes none. Its rows of the day count against its cap, and a job a person paused is not run: the harness's run-now would resume it for good | `202` with `job_id`; `429`, `409`; `400` when the harness blocks the focus |
 | the chat, a dormant use case, one not declared | nothing                                                                    | `400`, `409`, `404` |
+| an event use case, on an episode on a hidden group address | nothing: no row, no run                                        | `403` with the hidden list's reason |
 
 A run on an episode records `trigger = message` and the subject key `<episode id>:message:<when it was asked, UTC>`, so every request is a run of its own — the skill then says what got worse since the last one. A request while a run asked for on the same episode is still queued or running is that run, answered `409` with its id: the model sending its call twice, or a person asking before the answer came. The day's spent runs answer `429` with the `capped` row's id. The run's input is the episode as the engine recorded it (`episode_id`, `fault`, `subject`, `severity`, `requested_at`), read from `episodes`; an episode the table does not hold answers `404`.
 
@@ -468,6 +470,9 @@ episode.ended ────┘             │
                           filter (per use case)
                                 │ matched
                                 ▼
+                  channel on the hidden list?  ──yes──►  no row, one log line
+                                │ no
+                                ▼
                      INSERT agent_runs … ON CONFLICT DO NOTHING   ← the dedupe
                                 │ got the row
                                 ▼
@@ -491,6 +496,19 @@ episode.ended ────┘             │
 ```
 
 The message is acknowledged once the row is closed, which is why the consumer's `ackWait` has to outlast two of the longest declared budgets plus two retry delays: one before the run's second attempt, one before a delivery's second try.
+
+### Episodes on hidden group addresses
+
+Some group addresses are not a topic for a model: the alarm system, the video analytics. The policy gateway says which, and lares-mcp-bridge hides them from every read. The engine still detects on those channels, so episodes on them exist, and a run on one would only learn that its subject is hidden, and deliver that.
+
+So the trigger starts no run there. It reads the hidden list, a map from address to reason, at `GET http://<rest_address>/v1/data/lares/policy/hidden`: once at start, then every `HIDDEN_LIST_INTERVAL_SECONDS`.
+
+- **An event** a use case wants, on an episode measured on a channel whose address is on the list, gets no ledger row, no run and no delivery. It is counted as `agent_trigger_events_total{outcome="hidden"}` and logged once, with the episode, the address and the reason. The message is acknowledged. A row a stopped pod left `running` for that event, from before the address was hidden, is closed and reported like any interrupted run.
+- **A request from the chat** on such an episode is refused `403` with the reason, before a row is claimed.
+- **What is on the list** is a group address, and a channel episode names its channel by exactly that. An episode on a room, a plane or a device names no address and runs as before.
+- **Without its first list the trigger does not start.** A later read that fails keeps the last list and logs a warning. The policy gateway publishes the list only while it holds its catalog: an answer without `result` is a failed read, an empty `result` says that nothing is hidden.
+
+A file that declares no `policy_gateway` hides nothing.
 
 ## Delivery
 
@@ -755,6 +773,8 @@ Environment variables; every secret can arrive as a mounted file instead of a li
 | `RECONCILE_RETRY_SECONDS`                   | `60.0`                                             | How long an unanswered reconcile waits for the next try. |
 | `ALERTMANAGER_URL`                          | `http://prometheus-alertmanager.prometheus.svc.cluster.local:9093` | Where `AgentRunFailed` is posted. |
 | `ALERTMANAGER_REQUEST_TIMEOUT_SECONDS`      | `10.0`                                             | Per-request timeout against Alertmanager.          |
+| `POLICY_GATEWAY_REQUEST_TIMEOUT_SECONDS`    | `5.0`                                              | How long one read of the hidden list may take.     |
+| `HIDDEN_LIST_INTERVAL_SECONDS`              | `60.0`                                             | How often the hidden list is read again.           |
 | `DISCORD_BOT_TOKEN_FILE`                    | —                                                  | The bot token; needed by the `discord` output.     |
 | `DISCORD_HOME_CHANNEL`                      | —                                                  | The channel id the `discord` output posts into.    |
 | `DISCORD_REQUEST_TIMEOUT_SECONDS`           | `10.0`                                             | Per-request timeout against Discord.               |
@@ -790,7 +810,7 @@ Environment variables; every secret can arrive as a mounted file instead of a li
 
 | Metric                                  | Labels             | What it counts                                              |
 | --------------------------------------- | ------------------ | ------------------------------------------------------------ |
-| `agent_trigger_events_total`            | `kind`, `outcome`  | Events read, and whether the filter wanted them.             |
+| `agent_trigger_events_total`            | `kind`, `outcome`  | Events read: `matched` or `unmatched` by the filter, `hidden` when a use case wanted it but its channel is on the hidden list, `invalid`. |
 | `agent_trigger_runs_total`              | `use_case`, `status` | Runs started, by the status their row closed with.         |
 | `agent_trigger_failures_total`          | `use_case`, `class`  | Failed attempts, by failure class — a retry that went through still shows here. |
 | `agent_trigger_deliveries_total`        | `use_case`, `target`, `outcome` | Outputs carried to a target, `sent` or `failed` — a target's second try counts on its own. |
@@ -817,7 +837,7 @@ Environment variables; every secret can arrive as a mounted file instead of a li
 
 The generator is pure and tested apart: the declarations in `tests/rendering/` go in, and every rendered file must equal its expected file in `tests/rendering/expected/`; after a deliberate change, `UPDATE_RENDERING=1 uv run pytest tests/test_generate.py` rewrites them for review. The rendered routes also run as the harness runs them: agentgateway in a container with the rendered values, a real Open Policy Agent as the policy gateway, deciding by `tests/policy.rego` and read through its decision log, the rate limit of the server that declares one counted by the gateway itself, a stand-in bridge under the bridge's and GitHub's names, a stand-in Authentik, a stand-in OpenAI over plain HTTP, a stand-in OTLP receiver whose exports the test searches for `enduser.id`, and tokens the test signs itself.
 
-Everything else is tested at the service's edges: an episode event goes in on a real NATS container, a hook delivery or an API request over HTTP to the app in process, the rows land in a real TimescaleDB container and the spans in an in-memory exporter. The harness, Alertmanager, Discord, Wiki.js and GitHub are fakes over `respx` that keep each service's own rules, and the mail lands at an SMTP server in the test process.
+Everything else is tested at the service's edges: an episode event goes in on a real NATS container, a hook delivery or an API request over HTTP to the app in process, the rows land in a real TimescaleDB container and the spans in an in-memory exporter. The harness, Alertmanager, Discord, Wiki.js, GitHub and the policy gateway's REST API are fakes over `respx` that keep each service's own rules, and the mail lands at an SMTP server in the test process.
 
 ```bash
 uv sync --extra dev

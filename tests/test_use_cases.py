@@ -1079,6 +1079,7 @@ def test_a_speech_client_name_that_is_no_handle_is_refused(tmp_path: Path, name:
 POLICY_GATEWAY = """
 policy_gateway:
   address: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:9191
+  rest_address: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:8181
 """
 
 
@@ -1089,6 +1090,23 @@ def test_the_policy_gateway_is_read_once_the_file_names_it(tmp_path: Path) -> No
     assert declared.policy_gateway.address == (
         "lares-policy-gateway.lares-policy-gateway.svc.cluster.local:9191"
     )
+
+
+def test_the_policy_gateway_names_where_its_hidden_list_is_read(tmp_path: Path) -> None:
+    declared = load_use_case_file(_write(tmp_path, VALID + POLICY_GATEWAY))
+
+    assert declared.policy_gateway is not None
+    assert declared.policy_gateway.rest_address == (
+        "lares-policy-gateway.lares-policy-gateway.svc.cluster.local:8181"
+    )
+
+
+def test_a_policy_gateway_without_its_rest_address_is_refused(tmp_path: Path) -> None:
+    """The trigger reads the hidden list there; without it nothing would be hidden."""
+    broken = VALID + "\npolicy_gateway:\n  address: opa:9191\n"
+
+    with pytest.raises(ValueError, match="rest_address"):
+        load_use_cases(_write(tmp_path, broken))
 
 
 def test_a_file_without_the_policy_gateway_declares_none(tmp_path: Path) -> None:
@@ -1103,7 +1121,17 @@ def test_a_policy_gateway_address_that_is_no_host_and_port_is_refused(
     tmp_path: Path, address: str
 ) -> None:
     """The agent gateway dials a host and a port; anything else it would refuse at start."""
-    broken = VALID + f"\npolicy_gateway:\n  address: {address}\n"
+    broken = VALID + f"\npolicy_gateway:\n  address: {address}\n  rest_address: opa:8181\n"
 
     with pytest.raises(ValueError, match="policy_gateway: address is host:port"):
+        load_use_cases(_write(tmp_path, broken))
+
+
+@pytest.mark.parametrize("address", ["opa", "http://opa:8181", "opa:8181/v1/data", "opa:0"])
+def test_a_policy_gateway_rest_address_that_is_no_host_and_port_is_refused(
+    tmp_path: Path, address: str
+) -> None:
+    broken = VALID + f"\npolicy_gateway:\n  address: opa:9191\n  rest_address: {address}\n"
+
+    with pytest.raises(ValueError, match="policy_gateway: rest_address is host:port"):
         load_use_cases(_write(tmp_path, broken))

@@ -17,6 +17,7 @@ gateway:
 
 policy_gateway:
   address: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:9191
+  rest_address: lares-policy-gateway.lares-policy-gateway.svc.cluster.local:8181
 
 tool_servers:
   - name: lares

@@ -1,7 +1,8 @@
 """A run on an episode, from an event or a person's request to a closed ledger row.
 
-The order is the contract: match the filter, claim the row (that is the
-dedupe), check the day's cap, only then start a run. A run a person asks for
+The order is the contract: match the filter, leave an episode on a hidden
+group address alone, claim the row (that is the dedupe), check the day's cap,
+only then start a run. A run a person asks for
 in chat skips the filter and takes the same path from the claim on, under a
 key of its own, beside the consumer rather than in its place; the request is
 answered once the row is claimed. A run that fails for a
@@ -28,6 +29,7 @@ from .deliveries import RunOutput
 from .events import EpisodeEvent, EpisodeRequest, Occasion
 from .failures import TRANSIENT, FailureClass, classify_error, classify_exception, describe
 from .hermes import HermesClient, HermesError, RunOutcome, instructions_for
+from .hidden import HiddenList
 from .ledger import CallTrace, Ledger, TriggerKind, Usage
 from .metrics import Metrics
 from .persons import DEFAULT_PROFILE
@@ -57,7 +59,9 @@ class Requested:
 
     run_id: int | None
     # `running`: a run asked for on that episode is still open, and `run_id` is it.
-    status: Literal["queued", "capped", "running", "duplicate"]
+    # `hidden`: the episode is on a hidden group address, and `reason` says why.
+    status: Literal["queued", "capped", "running", "duplicate", "hidden"]
+    reason: str | None = None
 
 
 class ReportedTurns(Protocol):
@@ -79,6 +83,7 @@ class EventRuns:
     retry_delay_seconds: float
     turns: ReportedTurns
     turn_wait_seconds: float
+    hidden: HiddenList
     # The requested runs still going, held so they are neither collected nor lost.
     _requested: set[asyncio.Task[None]] = field(default_factory=set, init=False, repr=False)
     # One request claims at a time, so two at once cannot both find nothing open.
@@ -96,6 +101,13 @@ class EventRuns:
     async def handle(self, event: EpisodeEvent) -> None:
         """Run every use case this event matches, in declaration order."""
         wanted = self.matching(event)
+        if wanted and self._hidden_reason(event, event.kind) is not None:
+            self.metrics.events.labels(kind=event.kind, outcome="hidden").inc()
+            # A run started before the address was hidden, or before this
+            # release knew the list: its row is closed, none is started.
+            for use_case in wanted:
+                await self._close_left_open(use_case, event)
+            return
         self.metrics.events.labels(
             kind=event.kind, outcome="matched" if wanted else "unmatched"
         ).inc()
@@ -108,8 +120,12 @@ class EventRuns:
         The run takes its minutes beside the consumer, and its output goes
         where the use case delivers, as an event's would. A request while a run
         asked for on the same episode is still open is that run: the model
-        sending its call twice, or a person asking before the answer came.
+        sending its call twice, or a person asking before the answer came. An
+        episode on a hidden group address gets no row and no run.
         """
+        reason = self._hidden_reason(request, "requested")
+        if reason is not None:
+            return Requested(None, "hidden", reason)
         async with self._claiming:
             open_run = await self.ledger.open_request(use_case.name, request.episode_id)
             if open_run is not None:
@@ -125,6 +141,20 @@ class EventRuns:
         self._requested.add(task)
         task.add_done_callback(self._requested.discard)
         return Requested(run_id, "queued")
+
+    def _hidden_reason(self, occasion: Occasion, how: str) -> str | None:
+        """Why no run starts on this episode, said once in the log; None when one may."""
+        reason = self.hidden.reason(occasion.subject)
+        if reason is not None:
+            logger.info(
+                "no run on episode %d (%s, %s): %s is hidden, %s",
+                occasion.episode_id,
+                occasion.fault,
+                how,
+                occasion.subject,
+                reason,
+            )
+        return reason
 
     async def close_abandoned(self) -> None:
         """Close and report the rows a stopped pod left open that no event comes back for.
@@ -196,12 +226,16 @@ class EventRuns:
         may still be working on the interrupted one, so it is closed and
         reported rather than started again.
         """
+        if not await self._close_left_open(use_case, event):
+            self.metrics.duplicates.labels(use_case=use_case.name).inc()
+
+    async def _close_left_open(self, use_case: UseCase, event: EpisodeEvent) -> bool:
+        """Close and report the row a dead pod left open for this event; False when none is."""
         left_open = await self.ledger.open_row(
             use_case=use_case.name, subject_kind="episode", subject_key=event.subject_key
         )
         if left_open is None:
-            self.metrics.duplicates.labels(use_case=use_case.name).inc()
-            return
+            return False
         failure = _Failure(
             "trigger_restarted",
             f"the trigger stopped at attempt {left_open.attempt} before the row was closed;"
@@ -209,6 +243,7 @@ class EventRuns:
         )
         self.metrics.failures.labels(use_case.name, failure.failure_class).inc()
         await self._report(use_case, event, left_open.id, left_open.attempt, failure)
+        return True
 
     async def _run_with_retry(self, use_case: UseCase, occasion: Occasion, run_id: int) -> None:
         key = ledger_key(use_case.name, "episode", occasion.subject_key)

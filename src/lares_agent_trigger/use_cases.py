@@ -30,6 +30,8 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationError,
+    ValidationInfo,
+    field_validator,
     model_validator,
 )
 
@@ -482,17 +484,21 @@ class PolicyGateway(_Strict):
     """What the gateway asks before every tool call: allow, or refuse with a reason.
 
     `address` is where it answers Envoy's external authorization over gRPC,
-    as `host:port`. A file that names none renders routes that ask nobody.
+    `rest_address` where its REST API publishes the hidden list the trigger
+    reads, each as `host:port`. A file that names none renders routes that
+    ask nobody, and the trigger then starts a run on every episode.
     """
 
     address: str = Field(min_length=1)
+    rest_address: str = Field(min_length=1)
 
-    @model_validator(mode="after")
-    def _address_is_a_host_and_a_port(self) -> PolicyGateway:
-        matched = _HOST_AND_PORT.fullmatch(self.address)
+    @field_validator("address", "rest_address")
+    @classmethod
+    def _is_a_host_and_a_port(cls, value: str, info: ValidationInfo) -> str:
+        matched = _HOST_AND_PORT.fullmatch(value)
         if matched is None or int(matched[2]) > 65535:
-            raise ValueError(f"policy_gateway: address is host:port, not {self.address}")
-        return self
+            raise ValueError(f"policy_gateway: {info.field_name} is host:port, not {value}")
+        return value
 
 
 class LedgerHook(_Strict):

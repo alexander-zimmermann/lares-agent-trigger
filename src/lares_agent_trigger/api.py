@@ -5,7 +5,8 @@ from chat". This module keeps the trigger the only starter of runs and the
 only writer of `agent_memory`. An event use case runs on the episode the
 request names through the path an event takes, from the claim on, under a
 subject key that carries when it was asked for; a request while such a run is
-still open is answered with that run. A schedule use case has its managed job
+still open is answered with that run, and one on an episode on a hidden group
+address is refused with the hidden list's reason. A schedule use case has its managed job
 run now, and the job's first cron turn to end after the request is written as
 a person's. A hand-fed run (`output` instead of a subject) is written as a row
 of its own and delivered as a run's text would be, no model asked. Each
@@ -189,6 +190,12 @@ class TriggerApi:
             requested_at=datetime.now(UTC),
         )
         requested = await self._runs.request(use_case, request)
+        if requested.status == "hidden":
+            raise _RefusedError(
+                403,
+                f"episode {episode_id} is on a hidden group address and gets no run:"
+                f" {requested.reason}",
+            )
         if requested.status == "running":
             raise _RefusedError(
                 409,

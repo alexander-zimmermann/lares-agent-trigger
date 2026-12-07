@@ -58,6 +58,7 @@ from lares_agent_trigger.deliveries import build_deliveries
 from lares_agent_trigger.event_runs import EventRuns
 from lares_agent_trigger.github import github_app
 from lares_agent_trigger.hermes import HermesClient
+from lares_agent_trigger.hidden import HiddenList
 from lares_agent_trigger.ledger import Ledger
 from lares_agent_trigger.metrics import Metrics
 from lares_agent_trigger.persons import load_persons_file
@@ -139,6 +140,11 @@ POSTGRES_START = " && ".join(
 NATS_IMAGE = "nats:2.15-alpine"
 
 HERMES_URL = "http://hermes.test:8642"
+# The policy gateway's REST API and the list it publishes: one address of the alarm panel.
+POLICY_GATEWAY_REST = "lares-policy-gateway.test:8181"
+HIDDEN_LIST_URL = f"http://{POLICY_GATEWAY_REST}/v1/data/lares/policy/hidden"
+HIDDEN_ADDRESS = "14/1/20"
+HIDDEN_REASON = "alarm system and video analytics are not a topic for a model"
 ALERTMANAGER_URL = "http://alertmanager.test:9093"
 HOOK_SECRET = "h" * 32
 # The key the bridge sends to the trigger's own API.
@@ -168,6 +174,10 @@ gateway:
   url: http://agentgateway.test:8080
   otlp_endpoint: http://alloy-receiver.test:4318
   key_env: GATEWAY_KEY
+
+policy_gateway:
+  address: lares-policy-gateway.test:9191
+  rest_address: lares-policy-gateway.test:8181
 
 tool_servers:
   - name: lares
@@ -609,6 +619,12 @@ def settings(
     )
 
 
+@pytest.fixture
+def hidden_list(respx_mock: respx.MockRouter) -> Any:
+    """The policy gateway's hidden list as its REST API answers: the route, to change it."""
+    return respx_mock.get(HIDDEN_LIST_URL).respond(json={"result": {HIDDEN_ADDRESS: HIDDEN_REASON}})
+
+
 @pytest_asyncio.fixture
 async def stream(nats_url: str) -> AsyncIterator[Any]:
     """A fresh in-memory EPISODE stream with the durable consumer the service binds to."""
@@ -673,11 +689,12 @@ class Service:
     runs: EventRuns
     hermes: HermesClient
     turns: TurnRuns
+    hidden: HiddenList
 
 
 @pytest_asyncio.fixture
 async def service(
-    settings: Settings, stream: Any, relay: Relay, discord: Any
+    settings: Settings, stream: Any, relay: Relay, discord: Any, hidden_list: Any
 ) -> AsyncIterator[Service]:
     """Real ledger, real consumer, the hook receiver in process, the edges faked."""
     metrics = Metrics()
@@ -698,6 +715,10 @@ async def service(
     declared = load_use_case_file(settings.use_cases_file)
     persons = load_persons_file(settings.persons_file, declared)
     pricing = Pricing(persons, metrics)
+    hidden = HiddenList(
+        declared.policy_gateway, timeout_seconds=settings.policy_gateway_request_timeout_seconds
+    )
+    await hidden.load()
     turns = TurnRuns(
         use_cases,
         persons,
@@ -718,6 +739,7 @@ async def service(
         retry_delay_seconds=settings.retry_delay_seconds,
         turns=turns,
         turn_wait_seconds=settings.turn_wait_seconds,
+        hidden=hidden,
     )
     schedules = Schedules(
         declared_jobs(declared),
@@ -737,8 +759,9 @@ async def service(
     # In-process: the ASGI app behind a real HTTP client, no port and no server.
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://trigger")
     try:
-        yield Service(episode_consumer, client, metrics, schedules, runs, hermes, turns)
+        yield Service(episode_consumer, client, metrics, schedules, runs, hermes, turns, hidden)
     finally:
+        await hidden.aclose()
         sweeping.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await sweeping

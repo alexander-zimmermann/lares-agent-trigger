@@ -55,6 +55,11 @@ class Settings(NatsSettings):
     # after this long, until one goes through.
     reconcile_retry_seconds: float = 60.0
 
+    # The policy gateway's hidden list, read from the REST address the use-case
+    # file names: how long one read may take, and how often it is read again.
+    policy_gateway_request_timeout_seconds: float = 5.0
+    hidden_list_interval_seconds: float = 60.0
+
     # Where a run that failed for good is reported as AgentRunFailed.
     alertmanager_url: str = "http://prometheus-alertmanager.prometheus.svc.cluster.local:9093"
     alertmanager_request_timeout_seconds: float = 10.0

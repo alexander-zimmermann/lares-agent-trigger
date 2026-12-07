@@ -27,6 +27,7 @@ from .deliveries import build_deliveries
 from .event_runs import EventRuns
 from .github import github_app
 from .hermes import HermesClient
+from .hidden import HiddenList
 from .ledger import Ledger
 from .metrics import Metrics
 from .persons import load_persons_file
@@ -45,6 +46,9 @@ logger = logging.getLogger(__name__)
 async def _amain() -> int:
     settings = Settings()  # type: ignore[call-arg]
     configure_logging(settings.log_level, settings.log_format)
+    # httpx writes a line per request of every client, with the whole URL; the
+    # hidden list alone would be one a minute.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     log_trace_ids()
     tracing.configure(settings, service_name="lares-agent-trigger")
     logger.info("lares-agent-trigger starting")
@@ -86,6 +90,9 @@ async def _amain() -> int:
         retry_delay_seconds=settings.retry_delay_seconds,
     )
     pricing = Pricing(persons, metrics)
+    hidden = HiddenList(
+        declared.policy_gateway, timeout_seconds=settings.policy_gateway_request_timeout_seconds
+    )
     turns = TurnRuns(
         use_cases,
         persons,
@@ -106,6 +113,7 @@ async def _amain() -> int:
         retry_delay_seconds=settings.retry_delay_seconds,
         turns=turns,
         turn_wait_seconds=settings.turn_wait_seconds,
+        hidden=hidden,
     )
     schedules = Schedules(
         declared_jobs(declared),
@@ -141,8 +149,15 @@ async def _amain() -> int:
     reconciling: asyncio.Task[None] | None = None
     reading: asyncio.Task[None] | None = None
     sweeping: asyncio.Task[None] | None = None
+    refreshing: asyncio.Task[None] | None = None
     try:
         await ledger.open()
+        # Before the consumer reads an event: without its first hidden list the trigger stops here.
+        await hidden.load()
+        if declared.policy_gateway is not None:
+            refreshing = asyncio.create_task(
+                hidden.keep_refreshing(settings.hidden_list_interval_seconds)
+            )
         await consumer.connect()
         # Beside the consumer: a harness rolling on the same commit is asked again.
         reconciling = asyncio.create_task(schedules.keep_reconciling())
@@ -167,6 +182,10 @@ async def _amain() -> int:
                 raise RuntimeError("the sweep of turns without an end stopped") from (
                     sweeping.exception()
                 )
+            if refreshing is not None and refreshing.done():
+                raise RuntimeError("the refresh of the hidden list stopped") from (
+                    refreshing.exception()
+                )
     except Exception:
         logger.exception("fatal error in trigger startup/run")
         return 1
@@ -176,7 +195,7 @@ async def _amain() -> int:
             receiver.should_exit = True
             with contextlib.suppress(Exception):
                 await receiving
-        for task in (reconciling, reading, sweeping):
+        for task in (reconciling, reading, sweeping, refreshing):
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -186,6 +205,7 @@ async def _amain() -> int:
         await corrections.aclose()
         await consumer.close()
         await hermes.aclose()
+        await hidden.aclose()
         await alertmanager.aclose()
         await deliveries.aclose()
         if github is not None:
