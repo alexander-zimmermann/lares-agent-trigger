@@ -2,7 +2,7 @@
 
 The service that decides when the house explains itself.
 
-It reads the episode events [lares-diagnostics-engine](https://github.com/alexander-zimmermann/lares-diagnostics-engine) publishes on NATS, decides against a declared use-case file whether an event deserves an answer, starts a run on the [Hermes](https://github.com/NousResearch/hermes-agent) harness, waits for it, writes the result into one row of the agent ledger, and delivers it where the use case says: a Discord message, a mail, a wiki page, a pull request, an issue or a comment on GitHub.
+It reads the episode events [lares-diagnostics-engine](https://github.com/alexander-zimmermann/lares-diagnostics-engine) publishes on NATS, decides against a declared use-case file whether an event deserves an answer, starts a run on the [Hermes](https://github.com/NousResearch/hermes-agent) harness, waits for it, writes the result into one row of the agent ledger, and delivers it where the use case says: a Discord message, a mail, a pull request, an issue or a comment on GitHub.
 
 Besides the chat and the harness's own cron, this is the only thing that starts an agent run — and the only writer of `agent_runs` and `agent_memory`. The runs it does not start still get their row: the harness reports every finished chat turn and cron execution to the trigger's hook receiver. The cron jobs themselves it keeps in line with the declaration, and a person in chat can have it start a use case now.
 
@@ -516,7 +516,6 @@ The model never delivers. On an API run the harness posts nothing itself; once a
 | `stored`  | The row itself: the text is written before any other target sees it.                                                                 | —                               |
 | `discord` | Posts to the home channel through the bot's REST API, with the token the harness chats with. No mention in the text can ping anyone. | `discord:<channel>/<message>`, one per message |
 | `mail`    | Sends a plaintext mail through the cluster's relay, from its one accepted sender to the owner.                                        | `mail:<Message-ID>`             |
-| `wiki_page` | Writes the page the run's page block names into Wiki.js, under the key whose group may write pages: creates it, or replaces content and title of the page at that path. | `wiki:<locale>/<path>`          |
 | `github_pr` | Opens each `~~~github_pr` block as a pull request, as the write App: a fresh branch off the default branch, the diff applied in one commit, the label `agent/proposal` and the block's labels. | the pull request's URL, state `open` |
 | `github_issue` | Opens each `~~~github_issue` block as an issue with the block's labels.                                                          | the issue's URL                 |
 | `github_comment` | Posts each `~~~github_comment` block as a comment on the issue or pull request it names.                                      | the comment's URL               |
@@ -541,21 +540,6 @@ https://grafana.zimmermann.sh/d/knx-episodes?var-fault=appliance_runtime
 ```
 
 The fault sentence comes from the engine's own `faults.yaml`, mounted unchanged; an event whose fault the list no longer holds is named by the fault's name.
-
-A run that delivers to the wiki opens with its sentence like every run — it is the row's `tldr` — and then names its page in a block, the page itself following to the end of the text:
-
-```
-Wartungsplan auf den Stand vom Oktober gebracht.
-
----
-path: haus/wartungsplan
-title: Wartungsplan
----
-# Wartungsplan
-…
-```
-
-The block is checked before the wiki is called: exactly `path` and `title`, both non-empty, and a page after it. One that does not hold is a refusal like any other, with the reason as the row's error. The path is looked up in `WIKIJS_LOCALE`; a new page is created published and without tags, an existing one keeps its description, tags and publish flag, because Wiki.js resets whatever an update leaves out; a publish window set in the editor is not in the page list and is cleared. Every update leaves the previous revision in the page's history.
 
 ### GitHub
 
@@ -599,7 +583,7 @@ diff: |
 - for a pull request, its diff against the file on the default branch's head: every hunk's context and removed lines must stand there exactly as written, at the line its header names or, when the model miscounted, at the one place they fit after the previous hunk — never at one of several. Header line counts are not checked, the lines are, so a hunk that only adds lines needs a context line to show where they go, unless the file is empty. One diff touches one file, the one `path` names; a new file starts from `/dev/null`. A diff that changes nothing is refused too;
 - for a comment, that the issue or pull request exists.
 
-A run has at most three blocks for one target. The blocks are cut out of the text the other targets carry: a wiki page, a message or a mail never shows them. One with nothing for a target this time says so in a single block, `none: <why>`; a text without any block for a declared target fails the run, so a model that forgot the format is never silence. A pull request's branch is `agent/<use case>/run-<run id>-<n>`, its commit message the title, and its body, like an issue's or a comment's, ends with the use case, the run and the model, so it leads back to its row. A write that breaks halfway keeps what it opened in the row: a pull request whose labels failed is still named there.
+A run has at most three blocks for one target. The blocks are cut out of the text the other targets carry: a message or a mail never shows them. One with nothing for a target this time says so in a single block, `none: <why>`; a text without any block for a declared target fails the run, so a model that forgot the format is never silence. A pull request's branch is `agent/<use case>/run-<run id>-<n>`, its commit message the title, and its body, like an issue's or a comment's, ends with the use case, the run and the model, so it leads back to its row. A write that breaks halfway keeps what it opened in the row: a pull request whose labels failed is still named there.
 
 A target that refuses does not stop the next one from trying. A refusal that says to try later (a 4xx from the relay, a 429 or 5xx, no answer at all) and created nothing is logged as a warning, and the target gets the same text once more after `RETRY_DELAY_SECONDS`. The targets that took it are not called again. A split post that broke after its first message, or a pull request whose branch already stands, is not tried twice, because a second try would post or branch again. Neither is a hand-fed run: whoever fed it holds the request open and hears the refusal at once.
 
@@ -780,10 +764,6 @@ Environment variables; every secret can arrive as a mounted file instead of a li
 | `MAIL_FROM` / `MAIL_TO`                     | —                                                  | The relay's accepted sender, and the owner.        |
 | `FAULTS_FILE`                               | `/etc/lares-agent-trigger/faults.yaml`             | The engine's fault list, for the mail subject.     |
 | `DASHBOARD_EPISODE_URL`                     | —                                                  | The episode on the dashboard; `{episode_id}` and `{fault}` are filled in. |
-| `WIKIJS_URL`                                | —                                                  | Wiki.js base URL; needed by the `wiki_page` output. |
-| `WIKIJS_TOKEN_FILE`                         | —                                                  | A Wiki.js API key whose group has `read:pages` and `write:pages`. |
-| `WIKIJS_LOCALE`                             | `en`                                               | The locale a page is looked up and created in.     |
-| `WIKIJS_REQUEST_TIMEOUT_SECONDS`            | `15.0`                                             | Per-request timeout against Wiki.js.               |
 | `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID` | —                                               | The write App and its installation; needed by the GitHub outputs. |
 | `GITHUB_APP_PRIVATE_KEY_FILE`               | —                                                  | The App's private key (PEM). Half an App stops the pod. |
 | `GITHUB_OWNER`                              | `alexander-zimmermann`                             | Whose repositories a block's `repository` names.   |
