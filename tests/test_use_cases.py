@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -725,6 +726,46 @@ def test_a_tool_server_name_that_is_no_path_segment_is_refused(tmp_path: Path, n
 
     with pytest.raises(
         ValueError, match="the name is a segment of the server's paths on the gateway"
+    ):
+        load_use_cases(_write(tmp_path, broken))
+
+
+_FORWARDED = "    access: write\n    forwarded_host: {host}\n    tools: [update_wiki_page]\n"
+
+
+@pytest.mark.parametrize("host", ["wiki.example.com", "${WIKI_HOST}"])
+def test_a_tool_server_names_the_host_people_reach_it_under(tmp_path: Path, host: str) -> None:
+    """A name, or the variable the gateway expands at start."""
+    named = VALID.replace(
+        "    access: write\n    tools: [update_wiki_page]\n", _FORWARDED.format(host=host)
+    )
+
+    assert (
+        load_use_case_file(_write(tmp_path, named)).tool_servers["lares-wiki"].forwarded_host
+        == host
+    )
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "https://wiki.example.com",
+        "wiki.example.com/en",
+        "Wiki.Example.Com",
+        'wiki" + "x',
+        "${wiki}",
+    ],
+)
+def test_a_forwarded_host_that_is_no_host_name_is_refused(tmp_path: Path, host: str) -> None:
+    """It goes into a header and into the gateway's expression as written: no scheme, no
+    path, nothing that ends the expression's string."""
+    broken = VALID.replace(
+        "    access: write\n    tools: [update_wiki_page]\n",
+        _FORWARDED.format(host=json.dumps(host)),
+    )
+
+    with pytest.raises(
+        ValueError, match="tool server lares-wiki: forwarded_host: .* is no host name"
     ):
         load_use_cases(_write(tmp_path, broken))
 

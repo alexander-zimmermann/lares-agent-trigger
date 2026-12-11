@@ -68,6 +68,8 @@ POLICY_DECISION = "lares/policy/decision"
 OPENAI_URL = "http://openai:8090"
 # The cluster's Authentik, as the gateway's overlay sets it.
 AUTHENTIK_URL = "http://authentik:9000"
+# The name people reach the wiki's server under, as the gateway's overlay sets it.
+WIKI_HOST = "wiki.example.com"
 # The share of traces the gateway keeps, which lares sets beside the rendered values: every
 # one here, so a span the test looks for is never sampled out.
 SAMPLING_RATIO = "1.0"
@@ -241,6 +243,8 @@ def gateway(rendered: Rendered) -> Iterator[Gateway]:
             ),
             "-e",
             f"AUTHENTIK_URL={AUTHENTIK_URL}",
+            "-e",
+            f"WIKI_HOST={WIKI_HOST}",
             "-e",
             f"TRACING_SAMPLING_RATIO={SAMPLING_RATIO}",
             "--mount",
@@ -687,6 +691,8 @@ def test_a_second_connector_on_its_own_path_takes_a_token_of_the_shared_client(
         "authorization": BRIDGE_KEY,
         "client": "claude-ai-lares-wiki",
         "enduser": "kim",
+        "forwarded_host": WIKI_HOST,
+        "forwarded_proto": "https",
     }
 
 
@@ -857,6 +863,22 @@ def test_a_call_nobody_stands_behind_names_its_route_and_kind_and_no_person(
     assert asked["attributes"]["metadataContext"]["filterMetadata"] == {
         "call": {"route": "lares-memory", "kind": "memory"}
     }
+
+
+def test_a_server_with_a_forwarded_host_reads_its_public_address(gateway: Gateway) -> None:
+    """On its route and on its connector's, whatever the caller sent; a server that
+    declares none is told none."""
+    forged = {"X-Forwarded-Host": "evil.example.com", "X-Forwarded-Proto": "http"}
+    told = {"forwarded_host": WIKI_HOST, "forwarded_proto": "https"}
+
+    keyed = _open(gateway, "lares-wiki", _value("kim-gateway-key"), forged)
+    signed_in = _connector(gateway, _token("kim"), WIKI, forged)
+    signed_in.initialize()
+    reads = _open(gateway, "lares", _value("kim-gateway-key"))
+
+    assert keyed.caller("update_wiki_page") | told == keyed.caller("update_wiki_page")
+    assert signed_in.caller("update_wiki_page") | told == signed_in.caller("update_wiki_page")
+    assert "forwarded_host" not in reads.caller("get_episode")
 
 
 def test_a_writing_servers_route_names_the_write_and_who_named_the_server(

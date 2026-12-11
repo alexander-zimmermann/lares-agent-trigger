@@ -3,8 +3,9 @@
 # a dormant schedule naming a writing server no other use case may hold, a
 # writing server that stops every call on a card and limits them per name,
 # the policy gateway every route asks, two connectors on one Authentik
-# application, one on the read server and one on a writing server, and speech
-# to text with a client besides the profiles.
+# application, one on the read server and one on a writing server that is told
+# the host people reach it under, and speech to text with a client besides the
+# profiles.
 
 ledger_hook:
   trigger_url: http://lares-agent-trigger.agents.svc.cluster.local:8080
@@ -50,6 +51,7 @@ tool_servers:
     credential: {secret: agentgateway-keys, key: lares-mcp-bridge, header: Authorization}
     timeout_seconds: 60
     access: write
+    forwarded_host: ${WIKI_HOST}
     tools: [update_wiki_page]
 
   - name: lares-knx-write

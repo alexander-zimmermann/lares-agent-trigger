@@ -4,7 +4,8 @@ Run inside a container on the gateway's network, standard library only:
 `python -I fake_bridge.py`, on `PORT` (8080 by default). It speaks MCP over
 streamable HTTP without sessions, the way the gateway calls a route's server,
 and answers every tool call with what names the call: the `Authorization`
-header it arrived with, and the client and the person the gateway set. A call
+header it arrived with, the client and the person the gateway set, and the
+public address a forwarded header names. A call
 with `seconds` among its arguments is answered that many seconds later, in one
 JSON reply as Grafana's server answers: nothing reaches the gateway before.
 """
@@ -68,6 +69,13 @@ class _Handler(BaseHTTPRequestHandler):
                 "client": self.headers.get("X-Client-Id"),
                 "enduser": self.headers.get("X-Enduser-Id"),
             }
+            # What a proxy in front of the server says of the address people use, when it says so.
+            for key, header in (
+                ("forwarded_host", "X-Forwarded-Host"),
+                ("forwarded_proto", "X-Forwarded-Proto"),
+            ):
+                if header in self.headers:
+                    caller[key] = self.headers[header]
             result = {"content": [{"type": "text", "text": json.dumps(caller)}]}
             time.sleep(message["params"].get("arguments", {}).get("seconds", 0))
         else:

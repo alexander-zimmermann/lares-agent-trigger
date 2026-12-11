@@ -108,6 +108,8 @@ SPEECH_PATH = "/v1/audio/transcriptions"
 
 # A tool server's name is one segment of its paths on the gateway, the keyed and the public.
 _PATH_SEGMENT = re.compile(r"[a-z0-9][a-z0-9-]*")
+# The name people reach a tool server under: a host name, or a variable the gateway expands.
+_HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?|\$\{[A-Z][A-Z0-9_]*\}")
 
 
 def harness_path(server: str) -> str:
@@ -325,7 +327,11 @@ class ToolServer(_Strict):
     `trust: untrusted`, Hermes's own word: every call of it stops on a card
     in Discord, so its tools reach a person there and nowhere else, no
     connector either. A server may carry one rate limit, which the gateway
-    counts on its route, and on its connector's apart from that.
+    counts on its route, and on its connector's apart from that. A server
+    that builds its links from the request names its `forwarded_host`, the
+    name people reach it under: the gateway sends it as `X-Forwarded-Host`
+    with `X-Forwarded-Proto: https`, on a variable it expands at start where
+    the name differs per cluster.
     """
 
     kind: Literal["http"]
@@ -336,6 +342,7 @@ class ToolServer(_Strict):
     access: ToolAccess
     trust: Literal["untrusted"] | None = None
     rate_limits: tuple[RateLimit, ...] = ()
+    forwarded_host: str | None = None
     tools: tuple[str, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -344,6 +351,15 @@ class ToolServer(_Strict):
             raise ValueError(
                 f"tool server {self.name}: the name is a segment of the server's paths on the "
                 "gateway, written in lower-case letters, digits and dashes"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _forwarded_host_is_a_host_name(self) -> ToolServer:
+        if self.forwarded_host is not None and not _HOST_NAME.fullmatch(self.forwarded_host):
+            raise ValueError(
+                f"tool server {self.name}: forwarded_host: {self.forwarded_host} is no host "
+                "name; the gateway sends it as written, without a scheme or a path"
             )
         return self
 

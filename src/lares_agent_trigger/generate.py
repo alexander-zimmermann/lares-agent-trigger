@@ -122,6 +122,9 @@ _GATEWAY_CREDENTIALS_DIR = "/etc/agentgateway/credentials"
 _CLIENT_HEADER = "X-Client-Id"
 _ENDUSER_HEADER = "X-Enduser-Id"
 _CLUSTER_DOMAIN = ".svc.cluster.local"
+# The headers the gateway names a server's public address in, as a proxy in front of it would.
+_FORWARDED_HOST_HEADER = "X-Forwarded-Host"
+_FORWARDED_PROTO_HEADER = "X-Forwarded-Proto"
 # Where a person's handle sits on their key, and on a connector's Authentik token; the
 # span attribute that names them.
 _KEY_ENDUSER = "enduser_id"
@@ -873,7 +876,7 @@ def _route_config(route: _ServerRoute, policy_gateway: PolicyGateway | None) -> 
             "apiKey": {"mode": "strict", "keys": [_api_key(key) for key in route.keys]},
             **_server_policies(server, policy_gateway, server.name, enduser),
         },
-        "backends": [_backend(server.name, server.url, server.timeout_seconds, enduser)],
+        "backends": [_backend(server.name, server, enduser)],
     }
 
 
@@ -1000,7 +1003,7 @@ def _connector_config(
         },
         "backends": [
             {
-                **_backend(connector.name, server.url, server.timeout_seconds, _TOKEN_ENDUSER),
+                **_backend(connector.name, server, _TOKEN_ENDUSER),
                 "policies": {"authorization": {"rules": [persons]}},
             }
         ],
@@ -1040,20 +1043,28 @@ def _speech_config(route: _SpeechRoute) -> dict[str, Any]:
     }
 
 
-def _backend(name: str, url: str, timeout_seconds: int, enduser: str) -> dict[str, Any]:
-    """The server behind a route, told the route and the person when it runs in the cluster.
+def _backend(name: str, server: ToolServer, enduser: str) -> dict[str, Any]:
+    """The server behind a route, told the route and the person when it runs in the cluster,
+    and the name people reach it under when it declares one.
 
-    The gateway waits `timeout_seconds` for a call, where it would give up
-    after its own 10. The headers are set on the call to the server, after
-    the caller's own are copied over: a value the caller sent is
-    overwritten, and one the expression does not yield is removed. No
+    The gateway waits the server's `timeout_seconds` for a call, where it
+    would give up after its own 10. The headers are set on the call to the
+    server, after the caller's own are copied over: a value the caller sent
+    is overwritten, and one the expression does not yield is removed. No
     session is kept.
     """
-    policies: dict[str, Any] = {"http": {"requestTimeout": f"{timeout_seconds}s"}}
-    if (urlsplit(url).hostname or "").endswith(_CLUSTER_DOMAIN):
-        naming = {_CLIENT_HEADER: json.dumps(name), _ENDUSER_HEADER: enduser}
-        policies["transformations"] = {"request": {"set": naming}}
-    target = {"name": name, "mcp": {"host": url}, "policies": policies}
+    policies: dict[str, Any] = {"http": {"requestTimeout": f"{server.timeout_seconds}s"}}
+    told: dict[str, str] = {}
+    if (urlsplit(server.url).hostname or "").endswith(_CLUSTER_DOMAIN):
+        told |= {_CLIENT_HEADER: json.dumps(name), _ENDUSER_HEADER: enduser}
+    if server.forwarded_host is not None:
+        told |= {
+            _FORWARDED_HOST_HEADER: json.dumps(server.forwarded_host),
+            _FORWARDED_PROTO_HEADER: json.dumps("https"),
+        }
+    if told:
+        policies["transformations"] = {"request": {"set": told}}
+    target = {"name": name, "mcp": {"host": server.url}, "policies": policies}
     return {"mcp": {"statefulMode": "stateless", "targets": [target]}}
 
 
