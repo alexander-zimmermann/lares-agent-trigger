@@ -57,7 +57,6 @@ OutputTarget = Literal[
     "github_pr",
     "github_issue",
     "github_comment",
-    "wiki_page",
 ]
 
 

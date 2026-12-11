@@ -158,7 +158,7 @@ use_cases:
       cron: "0 4 * * 6"
     skill: lares-basalte-prose
     tools: [lares, lares-wiki]
-    output: [wiki_page]
+    output: [stored]
     budget: {tool_calls: 60, minutes: 15, runs_per_day: 1}
     language: de
     memory: false

@@ -10,8 +10,10 @@ contents and pull requests.
 from __future__ import annotations
 
 import asyncio
+import email
 import json
 from collections.abc import Awaitable, Callable
+from email.policy import default as default_policy
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +28,7 @@ from lares_agent_trigger.github import github_app
 from lares_agent_trigger.metrics import Metrics
 from lares_agent_trigger.use_cases import load_use_cases
 
-from .conftest import API_KEY, USE_CASES
+from .conftest import API_KEY, USE_CASES, Relay
 from .fake_github import FakeGitHub, FakeRepo
 from .fakes import (
     COMPLETED,
@@ -156,8 +158,6 @@ def settings(settings: Settings, tmp_path: Path, targets: str) -> Settings:
         update={
             "use_cases_file": declared,
             "discord_bot_token": "",
-            "wikijs_url": "http://wiki-js.test",
-            "wikijs_token": "wiki-write-token",
         }
     )
 
@@ -904,53 +904,23 @@ def test_half_an_app_refuses_to_start(
         github_app(settings.model_copy(update=update))
 
 
-PAGE_AND_PROPOSAL = (
-    "Wiki and fault list disagree on the dryer.\n"
-    "\n"
-    "---\n"
-    "path: haus/geraete/trockner\n"
-    "title: Trockner\n"
-    "---\n"
-    "# Trockner\n"
-    "\n"
-    "Läuft im Eco-Programm bis 4,6 h.\n"
-    "\n"
+REPORT = (
+    "Fault list and measurement disagree on the dryer.\n\nIts Eco programme runs up to 4.6 h.\n\n"
 )
 
 
-@pytest.mark.parametrize("targets", ["[stored, wiki_page, github_pr]"])
-async def test_a_page_and_a_proposal_go_out_each_without_the_others_block(
+@pytest.mark.parametrize("targets", ["[stored, mail, github_pr]"])
+async def test_a_mail_and_a_proposal_go_out_and_the_mail_shows_no_block(
     settings: Settings,
     consumer: Consumer,
     publish: Publish,
     rows: Rows,
     github: FakeGitHub,
     lares: FakeRepo,
+    relay: Relay,
     respx_mock: respx.MockRouter,
 ) -> None:
-    wiki = respx_mock.post("http://wiki-js.test/graphql").mock(
-        side_effect=[
-            httpx.Response(200, json={"data": {"pages": {"list": []}}}),
-            httpx.Response(
-                200,
-                json={
-                    "data": {
-                        "pages": {
-                            "create": {
-                                "responseResult": {
-                                    "succeeded": True,
-                                    "slug": "ok",
-                                    "message": "ok",
-                                },
-                                "page": {"id": 7, "path": "haus/geraete/trockner"},
-                            }
-                        }
-                    }
-                },
-            ),
-        ]
-    )
-    text = PAGE_AND_PROPOSAL + pull_request_block() + "\n"
+    text = REPORT + pull_request_block() + "\n"
     fake_hermes(respx_mock, states=[{**COMPLETED, "output": text}])
     episode_consumer, _ = consumer
 
@@ -959,13 +929,18 @@ async def test_a_page_and_a_proposal_go_out_each_without_the_others_block(
 
     (row,) = rows()
     assert row["status"] == "completed", row["error"]
-    created = json.loads(wiki.calls.last.request.content)["variables"]
-    # The page ends where the block the trigger opens on GitHub begins.
-    assert created["content"] == "# Trockner\n\nLäuft im Eco-Programm bis 4,6 h.\n"
+    (envelope,) = relay.messages
+    assert isinstance(envelope.content, bytes)
+    mail = email.message_from_bytes(envelope.content, policy=default_policy)
+    body = mail.get_content()
+    # The mail ends where the block the trigger opens on GitHub begins.
+    assert "Its Eco programme runs up to 4.6 h." in body
+    assert "~~~" not in body
+    assert "repository:" not in body
     assert len(lares.pulls) == 1
 
 
-@pytest.mark.parametrize("targets", ["[stored, wiki_page, github_pr]"])
+@pytest.mark.parametrize("targets", ["[stored, mail, github_pr]"])
 async def test_a_broken_block_keeps_every_target_from_being_written(
     settings: Settings,
     consumer: Consumer,
@@ -973,10 +948,10 @@ async def test_a_broken_block_keeps_every_target_from_being_written(
     rows: Rows,
     github: FakeGitHub,
     lares: FakeRepo,
+    relay: Relay,
     respx_mock: respx.MockRouter,
 ) -> None:
-    wiki = respx_mock.post("http://wiki-js.test/graphql")
-    text = PAGE_AND_PROPOSAL + pull_request_block(path="../secrets.yaml") + "\n"
+    text = REPORT + pull_request_block(path="../secrets.yaml") + "\n"
     fake_hermes(respx_mock, states=[{**COMPLETED, "output": text}])
     fake_alertmanager(respx_mock)
     episode_consumer, _ = consumer
@@ -987,8 +962,8 @@ async def test_a_broken_block_keeps_every_target_from_being_written(
     (row,) = rows()
     assert row["status"] == "failed"
     assert "github_pr: ~~~github_pr block 1 does not hold" in row["error"]
-    # Checked before anything leaves: the page is not written either.
-    assert not wiki.called
+    # Checked before anything leaves: the mail is not sent either.
+    assert relay.messages == []
     assert github.writes == []
 
 
