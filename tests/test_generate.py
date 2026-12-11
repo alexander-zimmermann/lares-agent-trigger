@@ -354,6 +354,33 @@ def test_a_server_outside_the_cluster_is_told_nobody(tmp_path: Path) -> None:
     assert "transformations" in routes["lares"]["backends"][0]["mcp"]["targets"][0]["policies"]
 
 
+def test_a_server_with_a_forwarded_host_is_told_its_public_address(tmp_path: Path) -> None:
+    """On its route and on its connector's, beside the client and the person; a server
+    that names none is told neither header."""
+    routes = _routes(tmp_path)
+
+    for route, enduser in (
+        ("lares-wiki", "apiKey.enduser_id"),
+        ("claude-ai-lares-wiki", "jwt.preferred_username"),
+    ):
+        (target,) = routes[route]["backends"][0]["mcp"]["targets"]
+        assert target["policies"]["transformations"] == {
+            "request": {
+                "set": {
+                    "X-Client-Id": f'"{route}"',
+                    "X-Enduser-Id": enduser,
+                    "X-Forwarded-Host": '"${WIKI_HOST}"',
+                    "X-Forwarded-Proto": '"https"',
+                }
+            }
+        }, route
+    (reads,) = routes["lares"]["backends"][0]["mcp"]["targets"]
+    assert list(reads["policies"]["transformations"]["request"]["set"]) == [
+        "X-Client-Id",
+        "X-Enduser-Id",
+    ]
+
+
 def test_the_gateway_waits_each_server_as_long_as_the_harness_does(tmp_path: Path) -> None:
     """A tool server's `timeout_seconds` holds on its route and on its connector's, speech's
     on its own."""
@@ -490,9 +517,9 @@ def test_a_connector_carries_its_tool_servers_rate_limit(tmp_path: Path) -> None
     """Where the tool server's route does: after the question to the policy gateway. The
     gateway counts each route on its own."""
     text = USE_CASES.read_text(encoding="utf-8").replace(
-        "    access: write\n    tools: [update_wiki_page]\n",
-        "    access: write\n    rate_limits:\n      - {calls: 5, hours: 2, argument: path}\n"
-        "    tools: [update_wiki_page]\n",
+        "    forwarded_host: ${WIKI_HOST}\n    tools: [update_wiki_page]\n",
+        "    forwarded_host: ${WIKI_HOST}\n    rate_limits:\n"
+        "      - {calls: 5, hours: 2, argument: path}\n    tools: [update_wiki_page]\n",
     )
     routes = _routes(tmp_path, use_cases=text)
 
@@ -607,9 +634,10 @@ def test_every_key_the_routes_name_is_a_variable_or_file_the_values_provide(
     routes = yaml.safe_dump(values["config"])
     named = set(re.findall(r"\$\{(\w+)\}", routes))
     read = set(re.findall(r"file: (\S+)", routes))
-    # And what lares sets beside them: the cluster's Authentik in a connector's issuer, and the
-    # sampling ratio every service of the platform sets for itself.
-    assert named == variables | {"AUTHENTIK_URL", "TRACING_SAMPLING_RATIO"}
+    # And what lares sets beside them: the cluster's Authentik in a connector's issuer, the
+    # host a tool server is reached under, and the sampling ratio every service of the
+    # platform sets for itself.
+    assert named == variables | {"AUTHENTIK_URL", "WIKI_HOST", "TRACING_SAMPLING_RATIO"}
     assert read == files
 
 

@@ -226,6 +226,8 @@ config:
                       set:
                         X-Client-Id: '"lares-wiki"'
                         X-Enduser-Id: apiKey.enduser_id
+                        X-Forwarded-Host: '"${WIKI_HOST}"'
+                        X-Forwarded-Proto: '"https"'
     - name: lares-knx-write
       matches:
         - path:
@@ -479,6 +481,8 @@ config:
                       set:
                         X-Client-Id: '"claude-ai-lares-wiki"'
                         X-Enduser-Id: jwt.preferred_username
+                        X-Forwarded-Host: '"${WIKI_HOST}"'
+                        X-Forwarded-Proto: '"https"'
           policies:
             authorization:
               rules:

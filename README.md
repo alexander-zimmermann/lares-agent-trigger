@@ -120,6 +120,14 @@ A tool server may limit how often its tools are called:
 
 `calls` in a window of `hours`, and each value of the argument `argument` of a call has a count of its own. The gateway counts on the server's route, in its memory, and on its connector's route apart from that (see [What a rate limit counts](#what-a-rate-limit-counts)). The loader refuses a limit that counts nothing, one without an `argument` or whose `argument` is not one name of the call's arguments, and a second limit on one server: the gateway applies one limit to a route's tool calls.
 
+A tool server that builds its links from the request names the host people reach it under:
+
+```yaml
+    forwarded_host: ${WIKI_HOST}   # a host name, or a variable the gateway expands at start
+```
+
+The gateway calls a server by its address in the cluster, so a server such as Wiki.js would answer with links to that address. With `forwarded_host` the gateway says what a proxy in front of the server says, on the server's route and on its connector's. The server has to trust forwarded headers for it to count.
+
 The policy gateway is what the gateway asks before every tool call: [Open Policy Agent](https://www.openpolicyagent.org), answering Envoy's external authorization over gRPC at `address`. Once the file names it, every tool server's and every connector's route asks it and refuses the call it gets no answer for (see [What the policy gateway is asked](#what-the-policy-gateway-is-asked)); a file that names none renders the routes as they were before, byte for byte. `rest_address` is its REST API, where the trigger reads the hidden list (see [Episodes on hidden group addresses](#episodes-on-hidden-group-addresses)); the generator renders nothing from it. The loader refuses a block without either, and an `address` or `rest_address` that is not `host:port`.
 
 A connector is a person's own MCP client, such as a claude.ai connector, signed in through Authentik on a public path of the gateway. It names the tool server it serves and the Authentik application it signs in with:
@@ -313,6 +321,7 @@ The routes are the chart's `config`, which the chart joins to lares's own values
 - lets through only the server's `tools`, on its own route and on its connector's, one `mcpAuthorization` rule per entry: a name by itself, a trailing glob by its prefix, any other `*` and `?` as an anchored pattern; an entry with `[` is refused. A connector's route lets through only the persons holding it, by the token's `preferred_username`: anyone else Authentik signs in, a holder of another connector on the same application included, is refused at the gateway, before the call to the server;
 - attaches the server's `credential` from the file `/etc/agentgateway/credentials/<secret>/<key>`;
 - names the caller to a server in the cluster (a host under `.svc.cluster.local`) on every call: `X-Client-Id`, the route's name, and `X-Enduser-Id`, the key's `enduser_id` or the token's `preferred_username`. The gateway sets both after copying the caller's headers, so a value the caller sent is overwritten, and one with no person behind it is removed. A server outside the cluster, such as a vendor's hosted one, is told nobody;
+- tells a server that declares a `forwarded_host` its public address: `X-Forwarded-Host` with that name and `X-Forwarded-Proto: https`, set like the two above, so a value the caller sent is overwritten;
 - keeps no session upstream (`statefulMode: stateless`): a session would keep the credential it started with past a renewal.
 
 The speech route takes every enabled profile's key, a person's carrying their handle as `enduser_id`, and each client's, carrying the client's name: the variable `<CLIENT>_GATEWAY_KEY`, named after the client whatever its Secret calls the key, so no client takes a profile's variable. It attaches OpenAI's `credential` the same way and passes the upload on as it came (`ai.routes: detect`): on a route of its own the gateway would take the request for a chat and refuse the form. It still reads the form's `model` for the span. The provider's host is the declared `url`'s, over TLS for `https://`, and the gateway waits `timeout_seconds` for the transcript.
