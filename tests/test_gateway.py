@@ -876,8 +876,8 @@ def test_a_server_with_a_forwarded_host_reads_its_public_address(gateway: Gatewa
     signed_in.initialize()
     reads = _open(gateway, "lares", _value("kim-gateway-key"))
 
-    assert keyed.caller("update_wiki_page") | told == keyed.caller("update_wiki_page")
-    assert signed_in.caller("update_wiki_page") | told == signed_in.caller("update_wiki_page")
+    assert told.items() <= keyed.caller("update_wiki_page").items()
+    assert told.items() <= signed_in.caller("update_wiki_page").items()
     assert "forwarded_host" not in reads.caller("get_episode")
 
 
