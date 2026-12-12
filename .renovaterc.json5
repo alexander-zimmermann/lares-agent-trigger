@@ -1,8 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "github>alexander-zimmermann/.github//.renovate/sidecarBase.json5#v1.3.0",
-    "github>alexander-zimmermann/.github//.renovate/sidecarPython.json5#v1.3.0",
-    "github>alexander-zimmermann/.github//.renovate/sidecarCoreDep.json5#v1.3.0",
+    "github>alexander-zimmermann/.github//.renovate/sidecarBase.json5#v1.3.1",
+    "github>alexander-zimmermann/.github//.renovate/sidecarPython.json5#v1.3.1",
+    "github>alexander-zimmermann/.github//.renovate/sidecarCoreDep.json5#v1.3.1",
   ],
 }
