@@ -53,7 +53,7 @@ from .test_generate import PERSONS, SETTINGS, USE_CASES
 # What lares deploys; Renovate bumps it.
 GATEWAY_IMAGE = "cr.agentgateway.dev/agentgateway:v1.8.1"
 # The policy gateway: Open Policy Agent with Envoy's external authorization built in.
-POLICY_GATEWAY_IMAGE = "openpolicyagent/opa:1.23.0-envoy-static"
+POLICY_GATEWAY_IMAGE = "openpolicyagent/opa:1.23.2-envoy-static"
 # The stand-in bridge's interpreter.
 BRIDGE_IMAGE = "python:3.15-slim"
 
