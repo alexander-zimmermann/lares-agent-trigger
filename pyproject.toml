@@ -20,7 +20,7 @@ dependencies = [
     "nats-bridge-core @ git+https://github.com/alexander-zimmermann/nats-bridge-core@v0.12.0",
     "nats-py[nkeys]>=2.17.0",
     "opentelemetry-instrumentation-httpx>=0.66b3",
-    "prometheus-client>=0.26.0",
+    "prometheus-client>=0.27.0",
     "psycopg[binary,pool]>=3.3.10",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
@@ -41,7 +41,7 @@ dev = [
     "ruff>=0.17.7",
     "mypy>=2.4.1",
     "pre-commit>=4.7.0",
-    "types-PyYAML>=6.0.12.20261206",
+    "types-PyYAML>=6.0.12.20261215",
 ]
 
 [project.scripts]
