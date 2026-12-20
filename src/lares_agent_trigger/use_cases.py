@@ -41,6 +41,10 @@ from .events import EventKind
 # its use case or script in the name: `lares:propose-faults`.
 MANAGED_JOB_PREFIX = "lares:"
 
+# The harness's own cron tools, which every cron list starts with: the cron
+# surface's and each managed job's own.
+CRON_TOOLSET = "hermes-cron"
+
 # ISO 639-1 to the word an instruction line uses. A code without an entry is
 # passed through, so a new language is a file change, not a code change.
 _LANGUAGE_NAMES = {"de": "German", "en": "English"}
@@ -724,12 +728,11 @@ def _check_one_server_per_tool(path: Path, servers: Mapping[str, ToolServer]) ->
                         )
 
 
-# Why no use case holds a writing server, by what starts it: the harness hands a list to
-# every run on a surface, and a writing server reaches only who names it.
+# Why a chat or an event use case holds no writing server: the harness hands a list to
+# every run on a surface, and a writing server reaches only who names it. A cron job
+# carries a list of its own, so a schedule use case may hold one.
 _NO_WRITING_SERVER = {
     "message": " and reaches only the persons who name it, never the chat as a whole",
-    "schedule": ", and the Jobs API gives a cron job no tool list of its own; it stays "
-    "dormant until the harness can carry one",
     "event": ", and /v1/runs gives an event run no tool list of its own; it stays dormant "
     "until the harness can carry one",
 }
@@ -739,6 +742,8 @@ def _check_grants(path: Path, use_case: UseCase, servers: Mapping[str, ToolServe
     """Refuse a tool server an enabled use case names but may not hold.
 
     A dormant use case may name servers still to be built: it renders nothing.
+    A schedule use case's writing server reaches its own job alone, but not
+    one that demands a card: no person answers a card in a cron run.
     """
     for name in use_case.tools:
         server = servers.get(name)
@@ -746,10 +751,15 @@ def _check_grants(path: Path, use_case: UseCase, servers: Mapping[str, ToolServe
             raise ValueError(
                 f"{path}: use case {use_case.name}: tools: no tool server named {name}"
             )
-        if server.access == "write":
+        if server.access == "write" and use_case.trigger.kind != "schedule":
             raise ValueError(
                 f"{path}: use case {use_case.name}: tools: {name} writes"
                 f"{_NO_WRITING_SERVER[use_case.trigger.kind]}"
+            )
+        if server.demands_a_card and use_case.trigger.kind == "schedule":
+            raise ValueError(
+                f"{path}: use case {use_case.name}: tools: {name} stops every call on a "
+                "card, and no person answers a card in a cron run"
             )
         if server.access == "request" and not use_case.is_chat:
             raise ValueError(
@@ -766,36 +776,35 @@ def _check_grants(path: Path, use_case: UseCase, servers: Mapping[str, ToolServe
 def _check_shared_memory(
     path: Path, use_cases: Mapping[str, UseCase], servers: Mapping[str, ToolServer]
 ) -> None:
-    """Refuse a memory server on a surface a use case without a memory shares.
+    """Refuse a memory server on the surface an event use case without a memory shares.
 
-    The harness hands a surface's servers to every run on it: one list for
-    all event runs, and one for all cron jobs, the Jobs API giving a job no
-    list of its own. A memory server one of them names reaches them all, so
-    every enabled use case on that surface has to keep a memory.
+    The harness hands the API server's servers to every event run, `/v1/runs`
+    giving a run no list of its own. A memory server one of them names
+    reaches them all, so every enabled event use case has to keep a memory.
+    A cron job carries a list of its own: its memory server reaches it alone.
     """
-    enabled = [use_case for use_case in use_cases.values() if use_case.is_enabled]
-    surfaces = (
-        ("event run", [use_case for use_case in enabled if use_case.event_trigger is not None]),
-        ("cron job", [use_case for use_case in enabled if use_case.is_schedule]),
-    )
-    for run, sharing in surfaces:
-        for holder in sharing:
-            for name in holder.tools:
-                if servers[name].access != "memory":
-                    continue
-                for other in sharing:
-                    if not other.memory:
-                        raise ValueError(
-                            f"{path}: use case {other.name} keeps no memory, and every {run} "
-                            f"sees {name}, which {holder.name} holds"
-                        )
+    sharing = [
+        use_case
+        for use_case in use_cases.values()
+        if use_case.is_enabled and use_case.event_trigger is not None
+    ]
+    for holder in sharing:
+        for name in holder.tools:
+            if servers[name].access != "memory":
+                continue
+            for other in sharing:
+                if not other.memory:
+                    raise ValueError(
+                        f"{path}: use case {other.name} keeps no memory, and every event run "
+                        f"sees {name}, which {holder.name} holds"
+                    )
 
 
 def _check_cron_job(path: Path, use_case: UseCase) -> None:
     """Refuse a schedule use case its managed job could not carry.
 
-    The Jobs API creates a job with its name, schedule, prompt, skills and
-    delivery, and with nothing else: no model of its own.
+    The Jobs API creates a job with its name, schedule, prompt, skills,
+    toolsets and delivery, and with nothing else: no model of its own.
     """
     if use_case.is_schedule and use_case.model is not None:
         raise ValueError(

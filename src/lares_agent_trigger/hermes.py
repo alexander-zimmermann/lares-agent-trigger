@@ -97,6 +97,8 @@ class HarnessJob:
     schedule: str | None
     prompt: str
     skills: tuple[str, ...]
+    # The toolsets an agent job alone sees; None for a job on the cron surface.
+    enabled_toolsets: tuple[str, ...] | None
     # The file a script job runs instead of a model; None for an agent job.
     script: str | None
     no_agent: bool
@@ -308,6 +310,7 @@ def _harness_job(record: Any, request: str) -> HarnessJob:
     schedule = record.get("schedule")
     expression = schedule.get("expr") if isinstance(schedule, dict) else None
     skills = record.get("skills")
+    toolsets = record.get("enabled_toolsets")
     script = record.get("script")
     deliver = record.get("deliver")
     return HarnessJob(
@@ -316,6 +319,9 @@ def _harness_job(record: Any, request: str) -> HarnessJob:
         schedule=str(expression) if expression is not None else None,
         prompt=str(record.get("prompt") or ""),
         skills=tuple(str(skill) for skill in skills) if isinstance(skills, list) else (),
+        enabled_toolsets=(
+            tuple(str(toolset) for toolset in toolsets) if isinstance(toolsets, list) else None
+        ),
         script=str(script) if script else None,
         no_agent=record.get("no_agent") is True,
         deliver=str(deliver) if deliver is not None else None,

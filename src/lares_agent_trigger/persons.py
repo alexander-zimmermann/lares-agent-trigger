@@ -303,8 +303,8 @@ def _check_tools(path: Path, person: Person, declared: UseCaseFile) -> None:
     demands a card where the person could not answer it.
 
     The chat is the person's ceiling for what every chat may hold. A writing
-    server is on no use case's list, the chat's neither: it reaches only the
-    persons who name it. Hermes shows a card in Discord and the web chat
+    server is never on the chat's list: in a chat it reaches only the persons
+    who name it. Hermes shows a card in Discord and the web chat
     shows none, so a server that demands one reaches only a person on Discord.
     """
     chat = chat_use_case(declared.use_cases)

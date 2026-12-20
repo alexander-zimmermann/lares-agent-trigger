@@ -93,9 +93,9 @@ Every tool server is an HTTP endpoint behind a route of its own on one gateway, 
 | `access`  | Granted to                                                                         |
 | --------- | ---------------------------------------------------------------------------------- |
 | `read`    | any use case                                                                       |
-| `write`   | the persons who name it in their own `tools` ([the persons](#the-persons)), and no use case: the chat's list would reach every person, a cron job gets no tool list of its own until the Jobs API takes one (see [The cron jobs](#the-cron-jobs)), and an event run none until `/v1/runs` takes one per run |
+| `write`   | the persons who name it in their own `tools` ([the persons](#the-persons)), and the schedule use cases that name it, each on its own cron job's list (see [The cron jobs](#the-cron-jobs)), unless it demands a card: no person answers a card in a cron run. No other use case: the chat's list would reach every person, and an event run gets no list of its own until `/v1/runs` takes one per run |
 | `request` | the chat only: what a person asks for in conversation — a write request approved elsewhere, a run started now |
-| `memory`  | use cases with `memory: true` only: their own memory, read and appended through the bridge. A surface the harness shares — all event runs, all cron jobs — carries it only when every enabled use case on it keeps a memory |
+| `memory`  | use cases with `memory: true` only: their own memory, read and appended through the bridge. The surface all event runs share carries it only when every enabled event use case keeps a memory; a cron job holds it on its own list |
 
 A tool sits on one server only: the loader refuses a declaration where an entry of one server matches an entry of another on the same `url`, so `get_*` on the read server and `get_write_request` on the gate's request server cannot stand side by side — the read server then lists its `get_` tools by name. GitHub's `get_*` is GitHub's own. Two URLs are one endpoint when they differ only in how they are written: the case of scheme and host, a port that is the scheme's own, a trailing or doubled slash. Two names of one host stay two endpoints, so the servers on one endpoint name it by one host.
 
@@ -224,7 +224,7 @@ The loader refuses the file at pre-commit and at startup when:
 
 - two persons share a handle, a handle is no Hermes profile name of lower-case letters, digits and `-` up to 32 characters (it names the profile's volumes too), it is one Hermes keeps (`hermes`, `test`, `tmp`, `root`, `sudo`), or it is `default`, which belongs to the machines;
 - an enabled person names a connector the use-case file does not declare;
-- an enabled person names a tool server that neither the chat use case holds nor writes, or no chat use case is enabled. A writing server (`access: write`) is on no use case's list: it reaches only the persons who name it, on a route that takes their keys alone;
+- an enabled person names a tool server that neither the chat use case holds nor writes, or no chat use case is enabled. A writing server (`access: write`) is never on the chat's list: in a chat it reaches only the persons who name it;
 - an enabled person who is not on Discord names a tool server that demands a card (`trust: untrusted`): the web chat shows none;
 - an enabled person's source is not declared, has no `bound`, or names `anthropic` in any step: Hermes keeps that provider's login state in the default profile's credentials;
 - more than one enabled person runs on a `shared-with-default` source;
@@ -305,7 +305,7 @@ What each surface may hold follows how Hermes resolves its toolsets:
 | ------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `discord`    | `hermes-discord` and the chat's servers; once persons are on Discord, none, and in each person's profile their own | without its composite the chat would lose memory and skills; the settings disable `discord`, which any explicit Discord list switches on |
 | `api_server` | the event use cases' servers; in a person's profile their own but those that demand a card | an event run reads, nothing else; a person's web chat holds what their Discord chat holds, except what stops on a card, which the web chat cannot show |
-| `cron`       | `hermes-cron`, every read server in use and the schedule use cases' memory servers | what every managed cron job sees, the Jobs API taking no list per job; never a writing server |
+| `cron`       | `hermes-cron`, every read server in use and the schedule use cases' memory servers | what a cron job without a list of its own sees, such as one a person makes with `/cron`; every managed job carries its own ([The cron jobs](#the-cron-jobs)); never a writing server |
 
 A list that would name no server is `no_mcp`: Hermes reads a list without a server name as "every server".
 
@@ -420,19 +420,19 @@ The chart renders every value as a template, so the placeholder is written `` {{
 
 ## The cron jobs
 
-The harness runs the schedules; its own cron ledger, incidents and overdue gauges are the signal that one did not run. The trigger owns the job set: one job per enabled schedule use case, named `lares:<use case>`, with its schedule, skill, prompt and `deliver: local`, and one per enabled script, `lares:<script>`, with its schedule, script, `no_agent: true` and delivery. At startup the trigger builds the set from the use-case file, lists the harness's jobs through the Jobs API (`/api/jobs`, paused ones included) and brings the managed ones in line with it:
+The harness runs the schedules; its own cron ledger, incidents and overdue gauges are the signal that one did not run. The trigger owns the job set: one job per enabled schedule use case, named `lares:<use case>`, with its schedule, skill, prompt, toolsets and `deliver: local`, and one per enabled script, `lares:<script>`, with its schedule, script, `no_agent: true` and delivery. At startup the trigger builds the set from the use-case file, lists the harness's jobs through the Jobs API (`/api/jobs`, paused ones included) and brings the managed ones in line with it:
 
 | In the harness                              | What the reconcile does                                                  |
 | ------------------------------------------- | ------------------------------------------------------------------------ |
 | a declared job is missing                   | creates it                                                               |
-| a declared job's schedule, prompt, skills, script or delivery differ | updates those fields in place; the job keeps its id |
+| a declared job's schedule, prompt, skills, toolsets, script or delivery differ | updates those fields in place; the job keeps its id |
 | a declared job is as declared               | nothing — rewriting a schedule drops an occurrence not yet run           |
 | a `lares:` job nothing declares, or a second job of one managed name | deletes it                                      |
 | any other job, and whether a managed job is paused | nothing: pausing a job is a person's lever                        |
 
 The pod rolls when the use-case file changes, so startup is the only moment the set changes. A reconcile the harness does not answer is tried again every `RECONCILE_RETRY_SECONDS`; one it refuses (a schedule it cannot parse, a script job on a harness whose Jobs API does not take `script` yet) is logged, counted as `refused` and not tried again, since the declaration changes only with a new commit.
 
-The Jobs API takes no tool list and no model per job, so every managed job sees the cron surface (every read server in use and the memory servers the schedule use cases name) and runs on the harness's default model. The loader refuses an enabled schedule use case that would need more, one naming a writing server or pinning a model (an event use case naming one likewise, `/v1/runs` taking no list per run); and because a memory server on the cron surface reaches every job, it refuses an enabled schedule use case without `memory: true` beside one that names it.
+The Jobs API takes a tool list per job, `enabled_toolsets` ([NousResearch/hermes-agent#164629](https://github.com/NousResearch/hermes-agent/pull/164629), which lares's Hermes image carries), and it replaces the cron surface for that job. Every managed agent job carries `hermes-cron` and the servers its use case names, in file order, and sees nothing else; a job made before this list existed gets it in place at the next start. A schedule use case may therefore name a writing server or a memory server, which reaches its own job alone, and a schedule use case without `memory: true` runs beside one that keeps a memory. The loader still refuses a schedule use case naming a server that demands a card, since no person answers a card in a cron run. The Jobs API takes no model per job, so every managed job runs on the harness's default model, and the loader refuses an enabled schedule use case pinning one.
 
 ## Starting a use case from chat
 

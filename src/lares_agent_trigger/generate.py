@@ -19,7 +19,9 @@ This module keeps the rules the rendering follows:
 - a surface's toolset list follows how the harness resolves it: an explicit
   list without a server name hands the surface every server, so an empty one
   is the `no_mcp` sentinel; a list for Discord or cron starts with the
-  platform's composite, the API server gets none;
+  platform's composite, the API server gets none; a writing server a
+  schedule use case names is on the default profile's servers and on no
+  surface, reached through its cron job's own list alone;
 - a server that demands a card goes on a person's Discord surface only, never
   on the API server's, where the web chat comes in and no card shows;
 - every value is sealed once: a variable's key is its name lower case and dashed, a
@@ -59,6 +61,7 @@ from .hooks import CALL_FAILED, MODEL_CALL, TOOL_CALL, TURN_ENDED
 from .persons import ModelSource, Person, PersonsFile, load_persons_file
 from .receiver import HOOK_PATH
 from .use_cases import (
+    CRON_TOOLSET,
     SPEECH_PATH,
     SPEECH_ROUTE,
     Connector,
@@ -709,7 +712,7 @@ def _platform_toolsets(declared: UseCaseFile, enabled: Sequence[UseCase]) -> dic
     return {
         "discord": _surface("hermes-discord", _servers_named(declared, chat)),
         "api_server": _surface(None, _servers_named(declared, events)),
-        "cron": _surface("hermes-cron", _cron_servers(declared, enabled)),
+        "cron": _surface(CRON_TOOLSET, _cron_servers(declared, enabled)),
     }
 
 
