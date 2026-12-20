@@ -475,14 +475,31 @@ _PROPOSE_ENABLED = VALID.replace(
 )
 
 
-def test_a_schedule_use_case_cannot_hold_a_writing_server_yet(tmp_path: Path) -> None:
-    """The Jobs API takes no tool list per job: every cron job sees the cron surface only."""
-    broken = _PROPOSE_ENABLED.replace("    model: gpt-6-sol\n", "", 1).replace(
-        "    tools: [lares, lares-memory]\n", "    tools: [lares, lares-wiki]\n", 1
+# Propose writing the wiki: enabled, without its model, its memory server given up.
+_PROPOSE_WRITING = _PROPOSE_ENABLED.replace("    model: gpt-6-sol\n", "", 1).replace(
+    "    tools: [lares, lares-memory]\n", "    tools: [lares, lares-wiki]\n", 1
+)
+
+
+def test_a_schedule_use_case_holds_a_writing_server_on_its_own_job(tmp_path: Path) -> None:
+    """A cron job carries a list of its own: the writing server reaches that job alone."""
+    propose = load_use_cases(_write(tmp_path, _PROPOSE_WRITING))["propose-faults"]
+
+    assert propose.is_schedule
+    assert propose.tools == ("lares", "lares-wiki")
+
+
+def test_a_schedule_use_case_holds_no_server_that_demands_a_card(tmp_path: Path) -> None:
+    """A card waits for the person who asked, and a cron run has none."""
+    broken = _PROPOSE_WRITING.replace(
+        "    access: write\n    tools: [update_wiki_page]\n",
+        "    access: write\n    trust: untrusted\n    tools: [update_wiki_page]\n",
     )
 
     with pytest.raises(
-        ValueError, match="propose-faults: tools: lares-wiki writes, and the Jobs API"
+        ValueError,
+        match="propose-faults: tools: lares-wiki stops every call on a card, "
+        "and no person answers a card in a cron run",
     ):
         load_use_cases(_write(tmp_path, broken))
 
@@ -496,7 +513,7 @@ def test_a_schedule_use_case_cannot_pin_a_model(tmp_path: Path) -> None:
         load_use_cases(_write(tmp_path, broken))
 
 
-def test_a_schedule_use_case_reading_through_the_cron_surface_runs(tmp_path: Path) -> None:
+def test_a_schedule_use_case_that_only_reads_runs(tmp_path: Path) -> None:
     reading = _PROPOSE_ENABLED.replace(
         "    tools: [lares, lares-memory]\n", "    tools: [lares]\n", 1
     ).replace("    model: gpt-6-sol\n", "", 1)
@@ -515,7 +532,7 @@ def test_a_memory_server_is_granted_to_use_cases_that_keep_one(tmp_path: Path) -
         load_use_cases(_write(tmp_path, broken))
 
 
-def test_a_schedule_use_case_holds_its_memory_through_the_cron_surface(tmp_path: Path) -> None:
+def test_a_schedule_use_case_holds_its_memory_on_its_own_job(tmp_path: Path) -> None:
     keeping = _PROPOSE_ENABLED.replace("    model: gpt-6-sol\n", "", 1)
 
     propose = load_use_cases(_write(tmp_path, keeping))["propose-faults"]
@@ -523,7 +540,7 @@ def test_a_schedule_use_case_holds_its_memory_through_the_cron_surface(tmp_path:
     assert propose.tools == ("lares", "lares-memory")
 
 
-# A second schedule use case beside Propose: the cron surface is the one both jobs see.
+# A second schedule use case beside Propose, keeping no memory.
 _REPORT = """
   - name: energy-report
     sentence: Mails the monthly energy report.
@@ -543,29 +560,22 @@ _REPORT = """
 """
 
 
-def test_a_shared_surface_carries_a_memory_only_when_every_use_case_on_it_keeps_one(
+def test_a_schedule_use_case_without_a_memory_runs_beside_one_that_keeps_one(
     tmp_path: Path,
 ) -> None:
-    """Every cron job sees the cron surface, so a job that keeps no memory would see Propose's."""
-    broken = _PROPOSE_ENABLED.replace("    model: gpt-6-sol\n", "", 1) + _REPORT
+    """Each cron job carries its own list: Propose's memory server reaches Propose's job alone."""
+    both = _PROPOSE_ENABLED.replace("    model: gpt-6-sol\n", "", 1) + _REPORT
 
-    with pytest.raises(
-        ValueError,
-        match="energy-report keeps no memory, and every cron job sees lares-memory, "
-        "which propose-faults holds",
-    ):
-        load_use_cases(_write(tmp_path, broken))
+    use_cases = load_use_cases(_write(tmp_path, both))
+
+    assert use_cases["propose-faults"].memory
+    assert not use_cases["energy-report"].memory
 
 
-def test_a_shared_surface_whose_every_use_case_keeps_a_memory_carries_it(tmp_path: Path) -> None:
-    keeping = _PROPOSE_ENABLED.replace("    model: gpt-6-sol\n", "", 1) + _REPORT.replace(
-        "    memory: false\n", "    memory: true\n"
-    )
-
-    assert load_use_cases(_write(tmp_path, keeping))["energy-report"].memory
-
-
-def test_the_event_surface_is_shared_the_same_way(tmp_path: Path) -> None:
+def test_the_event_surface_carries_a_memory_only_when_every_event_use_case_keeps_one(
+    tmp_path: Path,
+) -> None:
+    """`/v1/runs` takes no tool list per run: every event run sees the API server's surface."""
     second_event = """
   - name: explain-episode-again
     sentence: Explains an episode a second way, with a memory of its own.

@@ -53,6 +53,7 @@ async def test_the_reconcile_brings_the_harness_in_line_with_the_rendering(
         "nothing to report answers as its skill says."
     )
     assert probe["deliver"] == "local"
+    assert probe["enabled_toolsets"] == ["hermes-cron", "lares"]
     # The script job: no prompt and no skill, the harness runs the script and delivers.
     assert digest["schedule"]["expr"] == "0 18 * * 0"
     assert digest["script"] == "skill-digest.py"
@@ -60,6 +61,7 @@ async def test_the_reconcile_brings_the_harness_in_line_with_the_rendering(
     assert digest["prompt"] == ""
     assert digest["skills"] == []
     assert digest["deliver"] == "discord"
+    assert digest["enabled_toolsets"] is None
 
     metrics = service.metrics
     assert sample(metrics, "agent_trigger_cron_jobs_total", action="created") == 2.0
@@ -78,6 +80,7 @@ async def test_a_script_jobs_changed_script_is_updated_in_place(
         prompt="",
         skills=(),
         deliver="discord",
+        enabled_toolsets=None,
         script="digest.py",
         no_agent=True,
     )
@@ -87,6 +90,22 @@ async def test_a_script_jobs_changed_script_is_updated_in_place(
     assert ("PATCH", stale) in jobs.changes
     assert jobs.jobs[stale]["script"] == "skill-digest.py"
     assert jobs.jobs[stale]["no_agent"] is True
+
+
+async def test_a_job_on_the_cron_surface_gets_its_own_toolsets_in_place(
+    service: Service, respx_mock: respx.MockRouter
+) -> None:
+    """A job made before the trigger sent toolsets sees the cron surface until it gets its own."""
+    jobs = FakeJobs(respx_mock)
+    surface = jobs.add("lares:propose-faults", enabled_toolsets=None)
+    schedule = jobs.jobs[surface]["schedule"]
+
+    await service.schedules.keep_reconciling()
+
+    assert ("PATCH", surface) in jobs.changes
+    assert jobs.jobs[surface]["enabled_toolsets"] == ["hermes-cron", "lares"]
+    # The schedule is not sent again: rewriting it would drop an occurrence not yet run.
+    assert jobs.jobs[surface]["schedule"] is schedule
 
 
 async def test_a_job_as_declared_is_left_as_it_is(
@@ -174,6 +193,7 @@ _PROPOSE = {
         "Never answer [SILENT]: the trigger reads every answer, and a run with "
         "nothing to report answers as its skill says."
     ),
+    "enabled_toolsets": ["hermes-cron", "lares"],
     "deliver": "local",
 }
 
@@ -196,6 +216,7 @@ def test_the_job_set_is_one_job_per_enabled_schedule_use_case_and_script(tmp_pat
                 "Never answer [SILENT]: the trigger reads every answer, and a run with "
                 "nothing to report answers as its skill says."
             ),
+            enabled_toolsets=("hermes-cron", "lares"),
             deliver="local",
         ),
         CronJob(
@@ -207,6 +228,7 @@ def test_the_job_set_is_one_job_per_enabled_schedule_use_case_and_script(tmp_pat
                 "Never answer [SILENT]: the trigger reads every answer, and a run with "
                 "nothing to report answers as its skill says."
             ),
+            enabled_toolsets=("hermes-cron", "lares"),
             deliver="local",
         ),
         CronJob(
@@ -225,3 +247,28 @@ def test_a_dormant_schedule_use_case_has_no_job(tmp_path: Path) -> None:
     text = head + tail.replace("    enabled: true\n", "    dormant: Waits for its target.\n", 1)
 
     assert "lares:restore-probe" not in [job.name for job in _declared(tmp_path, text)]
+
+
+def test_a_jobs_toolsets_are_the_cron_tools_and_its_own_servers_in_file_order(
+    tmp_path: Path,
+) -> None:
+    """A job sees what its use case names and nothing else, whatever the other jobs hold."""
+    second_server = """
+  - name: github
+    kind: http
+    url: http://github-mcp-server.test:8082/mcp
+    credential: {secret: github-mcp-server-token, key: token, header: Authorization}
+    timeout_seconds: 60
+    access: read
+    tools: [get_*, list_*]
+"""
+    servers = USE_CASES.index("\nscripts:")
+    text = USE_CASES[:servers] + second_server + USE_CASES[servers:]
+    propose = text.index("  - name: propose-faults")
+    head, tail = text[:propose], text[propose:]
+    text = head + tail.replace("    tools: [lares]\n", "    tools: [github, lares]\n", 1)
+
+    jobs = {job.name: job.enabled_toolsets for job in _declared(tmp_path, text)}
+
+    assert jobs["lares:propose-faults"] == ("hermes-cron", "lares", "github")
+    assert jobs["lares:restore-probe"] == ("hermes-cron", "lares")

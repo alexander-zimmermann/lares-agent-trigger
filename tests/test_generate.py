@@ -247,7 +247,7 @@ def test_each_surface_sees_only_the_servers_its_use_cases_may_hold(tmp_path: Pat
     assert toolsets["discord"] == ["hermes-discord", "lares", "lares-control", "github"]
     # An event run reads, nothing else.
     assert toolsets["api_server"] == ["lares"]
-    # Every managed cron job sees this, the Jobs API taking no list per job:
+    # A cron job without a list of its own sees this, one a person makes by hand:
     # every read server in use, and the memory the schedule use cases keep.
     assert toolsets["cron"] == ["hermes-cron", "lares", "lares-memory", "github"]
 
@@ -277,6 +277,23 @@ def test_a_surface_without_a_use_case_sees_no_tool_server(tmp_path: Path) -> Non
     )
     only_control_toolsets = _config(tmp_path, only_control, NO_PERSONS)["platform_toolsets"]
     assert only_control_toolsets["cron"] == ["hermes-cron", "no_mcp"]
+
+
+def test_a_writing_server_a_schedule_names_reaches_its_job_alone(tmp_path: Path) -> None:
+    """The default profile holds it and its route takes the default profile's key, but no
+    surface lists it: the cron job that names it carries it on a list of its own."""
+    text = USE_CASES.read_text(encoding="utf-8")
+    dormant = text.index("  - name: basalte-prose")
+    writing = text[:dormant] + text[dormant:].replace(
+        "    dormant: Waits for the wiki write key.\n", "    enabled: true\n", 1
+    )
+
+    config = _config(tmp_path, writing, NO_PERSONS)
+    route = _routes(tmp_path, NO_PERSONS, writing)["lares-wiki"]
+
+    assert "lares-wiki" in config["mcp_servers"]
+    assert all("lares-wiki" not in listed for listed in config["platform_toolsets"].values())
+    assert route["policies"]["apiKey"]["keys"] == [{"key": "${GATEWAY_KEY}"}]
 
 
 def _profile(tmp_path: Path, handle: str, persons: str | None = None) -> dict[str, Any]:

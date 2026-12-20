@@ -545,10 +545,11 @@ class FakeJobs:
     """The harness's Jobs API over a job list it keeps, with the harness's own rules.
 
     `gateway/platforms/api_server.py` and `cron/jobs.py`, as of the Jobs API
-    that takes script jobs: the harness mints a 12-hex id and ignores one sent
-    along; a create takes name, schedule, prompt, skills, deliver, script and
-    no_agent and nothing else, and refuses a job with nothing to run or a
-    no_agent that is no boolean; a PATCH takes only its whitelist and refuses
+    that takes script jobs and a job's own toolsets: the harness mints a 12-hex
+    id and ignores one sent along; a create takes name, schedule, prompt,
+    skills, deliver, enabled_toolsets, script and no_agent and nothing else, and
+    refuses a job with nothing to run, a no_agent that is no boolean or
+    toolsets that are no list; a PATCH takes only its whitelist and refuses
     a body without one of them, or one that leaves nothing to run; a name over 200
     characters, a prompt over 5000 or a schedule that is no cron expression
     is a 400; a run resumes a paused job and takes an optional `prompt` for
@@ -560,7 +561,16 @@ class FakeJobs:
     which a prompt holding it is refused for with the harness's wording.
     """
 
-    _CREATE_FIELDS = ("name", "schedule", "prompt", "skills", "deliver", "script", "no_agent")
+    _CREATE_FIELDS = (
+        "name",
+        "schedule",
+        "prompt",
+        "skills",
+        "deliver",
+        "enabled_toolsets",
+        "script",
+        "no_agent",
+    )
     # `_UPDATE_ALLOWED_FIELDS` of the harness.
     _UPDATE_FIELDS = frozenset(
         {
@@ -575,6 +585,7 @@ class FakeJobs:
             "script",
             "no_agent",
             "workdir",
+            "enabled_toolsets",
         }
     )
 
@@ -609,6 +620,7 @@ class FakeJobs:
         ),
         skills: tuple[str, ...] = ("lares-propose",),
         deliver: str = "local",
+        enabled_toolsets: tuple[str, ...] | None = ("hermes-cron", "lares"),
         enabled: bool = True,
         script: str | None = None,
         no_agent: bool = False,
@@ -626,7 +638,7 @@ class FakeJobs:
             "enabled": enabled,
             "state": "scheduled" if enabled else "paused",
             "deliver": deliver,
-            "enabled_toolsets": None,
+            "enabled_toolsets": list(enabled_toolsets) if enabled_toolsets is not None else None,
             "model": None,
             "script": script,
             "no_agent": no_agent,
@@ -658,6 +670,9 @@ class FakeJobs:
             )
         if "no_agent" in fields and not isinstance(fields["no_agent"], bool):
             return httpx.Response(400, json={"error": "no_agent must be a boolean"})
+        toolsets = fields.get("enabled_toolsets")
+        if toolsets is not None and not isinstance(toolsets, list):
+            return httpx.Response(400, json={"error": "enabled_toolsets must be a list"})
         # A job with nothing to run: no prompt, no skill, no script.
         job = merged if merged is not None else fields
         if (
@@ -704,6 +719,11 @@ class FakeJobs:
             prompt=fields.get("prompt", ""),
             skills=tuple(fields.get("skills") or ()),
             deliver=fields.get("deliver", "local"),
+            enabled_toolsets=(
+                tuple(fields["enabled_toolsets"])
+                if fields.get("enabled_toolsets") is not None
+                else None
+            ),
             script=fields.get("script"),
             no_agent=bool(fields.get("no_agent", False)),
         )
