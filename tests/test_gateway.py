@@ -51,7 +51,7 @@ from lares_agent_trigger.use_cases import ToolServer, load_use_case_file
 from .test_generate import PERSONS, SETTINGS, USE_CASES
 
 # What lares deploys; Renovate bumps it.
-GATEWAY_IMAGE = "cr.agentgateway.dev/agentgateway:v1.8.1"
+GATEWAY_IMAGE = "cr.agentgateway.dev/agentgateway:v1.9.0"
 # The policy gateway: Open Policy Agent with Envoy's external authorization built in.
 POLICY_GATEWAY_IMAGE = "openpolicyagent/opa:1.23.3-envoy-static"
 # The stand-in bridge's interpreter.
